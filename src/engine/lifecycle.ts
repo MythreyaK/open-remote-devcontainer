@@ -466,7 +466,7 @@ export class ContainerState {
                 ...this.cmd,
                 ...this.cc.getRunCreateCmd(imageName, this.getContainerName(), {
                     extraArgs: [
-                        "-p", `${DEVCONTAINER_SERVER_LISTEN_PORT}`,
+                        "-p", `127.0.0.1::${DEVCONTAINER_SERVER_LISTEN_PORT}`,
                     ],
                     remoteUser: remoteUser,
                 }),

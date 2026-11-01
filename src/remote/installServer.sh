@@ -38,12 +38,12 @@ function print_envs {
     echo "EXIT[[CODIUM_SERVER_COMMIT:${CODIUM_SERVER_COMMIT}]]";
     echo "EXIT[[CODIUM_SERVER_VERSION:${CODIUM_SERVER_VERSION}]]";
     echo "EXIT[[CODIUM_SERVER_ROOT_DIR:${CODIUM_SERVER_ROOT_DIR}]]";
-    echo "EXIT[[CODIUM_SERVER_LAUNCH_CONFIG:${CODIUM_SERVER_LAUNCH_CONFIG}]]";
+    echo "EXIT[[CODIUM_SERVER_LAUNCH_CONFIG:${CODIUM_SERVER_LAUNCH_CONFIG:0:7}]]";
     echo "EXIT[[CODIUM_SERVER_LISTEN_PORT:${CODIUM_SERVER_LISTEN_PORT}]]";
     echo "EXIT[[CODIUM_FORCE_REINSTALL_SERVER:${CODIUM_FORCE_REINSTALL_SERVER}]]";
     echo "EXIT[[CODIUM_SHUTDOWN_ACTION:${CODIUM_SHUTDOWN_ACTION}]]";
     echo "EXIT[[CODIUM_SERVER_INSTALL_DIR:${CODIUM_SERVER_INSTALL_DIR}]]";
-    echo "EXIT[[CODIUM_SERVER_TOKEN:${CODIUM_SERVER_TOKEN}]]";
+    echo "EXIT[[CODIUM_SERVER_TOKEN:${CODIUM_SERVER_TOKEN:0:7}]]";
     echo "EXIT[[CODIUM_SERVER_PID:${CODIUM_SERVER_PID}]]";
     echo "EXITCODE[[CODE:$1]]";
 }
@@ -202,9 +202,10 @@ function start_codium_server() {
 
     echo "INSTALL_SCRIPT_INFO: daemon start logfile: ${MONITOR_OUT}"
 
-    MAIN=1 "${CODIUM_SERVER_INSTALL_DIR}/node"                              \
+    # pipe config (which has the token) instead of cli to keep it out of cmdline
+    printf '%s' "${CODIUM_SERVER_LAUNCH_CONFIG}"                                \
+    | MAIN=1 "${CODIUM_SERVER_INSTALL_DIR}/node"                                \
         --no-warnings "${CODIUM_SERVER_ROOT_DIR}/codium-daemon-monitor.ts"  \
-        --config "${CODIUM_SERVER_LAUNCH_CONFIG}"                           \
         > "${MONITOR_OUT}" 2>&1 127>&- || MONITOR_EXIT=$?
 
     if [[ ${MONITOR_EXIT} -eq 0 ]]; then

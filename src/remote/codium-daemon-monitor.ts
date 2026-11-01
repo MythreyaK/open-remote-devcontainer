@@ -17,7 +17,6 @@ import { closeSync, openSync, readFileSync, unlinkSync, writeFileSync, writeSync
 
 const CliOptsDefn: ParseArgsOptionsConfig = {
     daemon: { type: "boolean", short: "d" },
-    config: { type: "string", short: "c" },
 };
 
 export interface ServerLaunchConfig {
@@ -68,10 +67,9 @@ async function parentProc(config: ServerLaunchConfig) {
         process.argv[1],
         "--daemon",
         ...process.argv.slice(2),
-        // config is in argv slice
     ], {
         argv0: DAEMON_NAME,
-        stdio: "ignore",
+        stdio: ["pipe", "ignore", "ignore"],
         detached: true,
     });
 
@@ -90,6 +88,11 @@ async function parentProc(config: ServerLaunchConfig) {
             reject(err);
         });
     });
+
+    child.stdin.on("error", (err: Error) => {
+        console.error(`INSTALL_SCRIPT_ERROR: [PID${process.pid}]: Could not write config via stdin to child: ${fmtErr(err)}`);
+    });
+    child.stdin.end(toHexJson(config));
 
     // mmm spaghetti, C goto feels more readable here
     let childExited = false;
@@ -402,14 +405,14 @@ if ("MAIN" in process.env) {
             throw new Error("HOME env var not set!");
         }
 
-        const config = parsed.config as string;
+        const config = readFileSync(0).toString();
 
         if (!config) {
-            throw new Error("config flag not set!");
+            throw new Error("no config passed via stdin!");
         }
 
         /* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access */
-        const ret = JSON.parse(Buffer.from(config, "hex").toString("utf-8"));
+        const ret = fromHexJson(config);
         if (ret.shutdownAction !== "stopContainer" && ret.shutdownAction !== "none") {
             throw new Error(`Invalid shutdownAction: '${ret.shutdownAction}'`);
         }
@@ -608,3 +611,17 @@ function fmtErr(e: unknown): string {
         return `unknown error: ${JSON.stringify(e)}`;
     }
 }
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+// hex(json(t))
+function toHexJson(t: any): string {
+    return Buffer.from(JSON.stringify(t), "utf-8").toString("hex");
+}
+
+// json.parse(fromhex(t).to(utf8))
+function fromHexJson(t: string): any {
+    return JSON.parse(Buffer.from(t, "hex").toString("utf-8"));
+}
+
+/* eslint-enable @typescript-eslint/no-explicit-any */
