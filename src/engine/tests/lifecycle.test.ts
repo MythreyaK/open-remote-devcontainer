@@ -2,10 +2,11 @@ import path from "node:path";
 import { describe, expect, test } from "vitest";
 
 import * as schema from "../../parser/schema";
-import { ContainerConfig } from "../container";
+import { ContainerConfig, ContainerLabelNames } from "../container";
 import { getWorkspaceId } from "../../extension/workspace";
 
 import { sanityCheck, withDefaults } from "./common";
+import { CONTAINER_CONFIG_VERSION } from "../../common/constants";
 import { initMocks } from "../../tests/common";
 
 initMocks();
@@ -273,19 +274,23 @@ describe("lifecycle", () => {
     const localWsf = "/tmp/dir";
     const cfgPath = "/tmp/dir/.devcontainer/devcontainer.json";
 
-    test("getRunCreateCmd includes configId and workspaceId labels", () => {
+    const labelsFromArgs = (args: string[]) =>
+        args.flatMap((v, i) => (v === "--label" ? [args[i + 1]] : [])).sort();
+
+    test("getRunCreateCmd includes all labels", () => {
         const cfg = withDefaults({ image: "ubuntu" });
         const cc = ContainerConfig.create(localWsf, cfgPath, cfg, {});
         const args = cc.getRunCreateCmd("ubuntu", "test-container");
 
-        const labelIndices = args.reduce<number[]>((acc, v, i) => v === "--label" ? [...acc, i + 1] : acc, []);
-        expect(labelIndices.length).toBe(2);
-
-        expect(args[labelIndices[0]]).includes(`configId=${cc.getConfigId()}`);
-        expect(args[labelIndices[1]]).includes(`workspaceId=${getWorkspaceId(localWsf)}`);
+        const labelArgs = labelsFromArgs(args);
+        expect(labelArgs).toEqual([
+            `${ContainerLabelNames.ConfigId}=${cc.getConfigId()}`,
+            `${ContainerLabelNames.ConfigVersion}=${CONTAINER_CONFIG_VERSION.version}`,
+            `${ContainerLabelNames.WorkspaceId}=${getWorkspaceId(localWsf)}`,
+        ].sort());
     });
 
-    test("getStage2BuildCmd includes configId and workspaceId labels", () => {
+    test("getStage2BuildCmd includes all labels", () => {
         const cfgPath = path.join(localWsf, ".devcontainer.json");
         const cfg = withDefaults({
             build: { dockerfile: "Dockerfile" },
@@ -293,11 +298,12 @@ describe("lifecycle", () => {
         const cc = ContainerConfig.create(localWsf, cfgPath, cfg, {});
         const args = cc.getStage2BuildCmd(hostUserInfo, "root");
 
-        const labelIndices = args.reduce<number[]>((acc, v, i) => v === "--label" ? [...acc, i + 1] : acc, []);
-        expect(labelIndices.length).toBe(2);
-
-        expect(args[labelIndices[0]]).includes(`configId=${cc.getConfigId()}`);
-        expect(args[labelIndices[1]]).includes(`workspaceId=${getWorkspaceId(localWsf)}`);
+        const labelArgs = labelsFromArgs(args);
+        expect(labelArgs).toEqual([
+            `${ContainerLabelNames.ConfigId}=${cc.getConfigId()}`,
+            `${ContainerLabelNames.ConfigVersion}=${CONTAINER_CONFIG_VERSION.version}`,
+            `${ContainerLabelNames.WorkspaceId}=${getWorkspaceId(localWsf)}`,
+        ].sort());
     });
 
     test("getStage2BuildCmd uses stage1 image as BASE_IMAGE for dockerfile configs", () => {

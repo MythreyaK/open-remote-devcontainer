@@ -8,16 +8,16 @@ import { getExecCtx } from "../common/ctx/ctx";
 import { getLogSink } from "../extension/log";
 import { formatCmdErr } from "../common/spawn";
 import { ExecCtxKind } from "../common/ctx/execCtx";
-import { parseEnv, getHostUserInfo, getProductJson, getEngineCmd, fmtErr } from "../common/utils";
-import { ContainerConfig, ContainerEngine, LifecycleCmd } from "./container";
-import { EngineError, InstallError, InternalError } from "../extension/error";
 import { NotificationLevel, showNotification } from "../extension/workspace";
+import { EngineError, InstallError, InternalError } from "../extension/error";
+import { parseEnv, getHostUserInfo, getProductJson, getEngineCmd, fmtErr } from "../common/utils";
+import { DEVCONTAINER_SERVER_LISTEN_PORT, CAT_PIPE_STDIN_WORKAROUND, SERVER_DIR } from "../common/constants";
+import { ContainerConfig, ContainerEngine, ContainerLabelNames, ContainerLabels, LifecycleCmd } from "./container";
 
 import * as utils from "../common/utils";
 import * as settings from "../common/settings";
 import * as server from "../remote/installServer";
 import * as sshAgent from "../remote/exec-pipe/local";
-import { EXTENSION_ID, DEVCONTAINER_SERVER_LISTEN_PORT, CAT_PIPE_STDIN_WORKAROUND, SERVER_DIR } from "../common/constants";
 
 export const STAGE2_DOCKERFILE_LOCATION: string = path.join(__dirname, "Dockerfile");
 export const SSH_RELAY_SCRIPT_LOCATION: string = path.join(__dirname, "remote.ts");
@@ -840,22 +840,31 @@ function fixDockerImageInspect(engine: ContainerEngine, json: string): ImageInsp
 /**
  *
  * @param workspaceFolder
- * @returns `undefined` if container doesn't exist. `true`/`false` if exists
+ * @returns `undefined` if container doesn't exist. Otherwise supported labels {@link ContainerLabels}
  */
-export async function queryContainerConfigId(cmd: string[], workspaceFolder: string): Promise<string | undefined> {
+export async function queryContainerLabels(cmd: string[], workspaceFolder: string): Promise<ContainerLabels | undefined> {
     const containerName = ContainerConfig.getContainerName(workspaceFolder);
-    const labelKey = `${EXTENSION_ID}.configId`;
 
     const res = await run([
         ...cmd,
         "container", "inspect", containerName,
-        "--format", `{{index .Config.Labels "${labelKey}"}}`,
+        "--format", "{{json .Config.Labels}}",
     ], { cwd: workspaceFolder });
 
     if (res.exit !== 0) { return undefined; }
 
-    const id = res.stdout.trim();
-    return id.length > 0 ? id : undefined;
+    const labels = (JSON.parse(res.stdout.trim()) ?? {}) as Record<string, string>;
+
+    if (ContainerLabelNames.ConfigId in labels) {
+        return {
+            configId: labels[ContainerLabelNames.ConfigId],
+            configVersion: parseInt(labels[ContainerLabelNames.ConfigVersion] ?? "0"),
+            workspaceId: labels[ContainerLabelNames.WorkspaceId],
+        };
+    }
+    else {
+        return undefined;
+    }
 }
 
 export async function readStage2Dockerfile() {

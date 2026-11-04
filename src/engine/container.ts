@@ -4,7 +4,7 @@ import * as crypto from "node:crypto";
 import * as schema from "../parser/schema";
 import { ConfigError, InternalError, ParseError } from "../extension/error";
 import { HostUserInfo } from "../common/utils";
-import { EXTENSION_ID } from "../common/constants";
+import { CONTAINER_CONFIG_VERSION, EXTENSION_ID } from "../common/constants";
 import { getWorkspaceId } from "../extension/workspace";
 
 const USERNS_CONFLICT_FLAGS = ["--userns", "--uidmap", "--gidmap"];
@@ -40,6 +40,18 @@ export enum ContainerEngine {
     none = "none",
     podman = "podman",
     docker = "docker",
+};
+
+export const ContainerLabelNames = {
+    ConfigId: `${EXTENSION_ID}.configId`,
+    ConfigVersion: `${EXTENSION_ID}.configVersion`,
+    WorkspaceId: `${EXTENSION_ID}.workspaceId`,
+};
+
+export interface ContainerLabels {
+    configId: string,
+    configVersion: number,
+    workspaceId: string,
 };
 
 export class ContainerConfig<T extends schema.Config = schema.Config> {
@@ -184,11 +196,16 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
     }
 
     public getConfigLabel(): string {
-        return `${EXTENSION_ID}.configId=${this.getConfigId()}`;
+        return `${ContainerLabelNames.ConfigId}=${this.getConfigId()}`;
     }
 
     static getWorkspaceIdLabel(workspace: string): string {
-        return `${EXTENSION_ID}.workspaceId=${getWorkspaceId(workspace)}`;
+        return `${ContainerLabelNames.WorkspaceId}=${getWorkspaceId(workspace)}`;
+    }
+
+    // used to suggest a rebuild
+    static getConfigVersionLabel(): string {
+        return `${ContainerLabelNames.ConfigVersion}=${CONTAINER_CONFIG_VERSION.version}`;
     }
 
     public getContainerName(): string {
@@ -213,6 +230,7 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
         return [
             "--label", this.getConfigLabel(),
             "--label", ContainerConfig.getWorkspaceIdLabel(this.workspaceFolder),
+            "--label", ContainerConfig.getConfigVersionLabel(),
         ];
     }
 
