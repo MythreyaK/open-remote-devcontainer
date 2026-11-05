@@ -48,9 +48,9 @@ export const jsonFormat = ["--format", "{{json .}}"];
 
 export const TEST_CODIUM_INFO: utils.ProductJson = {
     applicationName: "codium",
-    dataFolderName: ".vscode-oss",
-    serverDataFolderName: ".vscode-oss",
-    sharedDataFolderName: ".vscode-oss-shared",
+    dataFolderName: ".vscodium",
+    serverDataFolderName: ".vscodium",
+    sharedDataFolderName: ".vscodium-shared",
     version: "1.121.03429",
     commit: "824c4c46a288b839f13b24022655329c2aeb9f81",
     serverDownloadUrlTemplate: "https://github.com/VSCodium/vscodium/releases/download/1.121.03429/vscodium-reh-${os}-${arch}-1.121.03429.tar.gz",
@@ -58,7 +58,7 @@ export const TEST_CODIUM_INFO: utils.ProductJson = {
 
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-assignment */
 export function initMocks() {
-    // const engine = getEngine();
+    const engine = getEngine();
     const spyCreateOutput = vi.spyOn(window, "createOutputChannel");
     spyCreateOutput.mockReturnValue({
         debug: DEBUG_TESTS ? console.log : vi.fn(),
@@ -68,19 +68,19 @@ export function initMocks() {
         error: DEBUG_TESTS ? console.log : vi.fn(),
     } as any);
 
-    // const config: Record<string, string | string[] | undefined> = {
-    //     "dev.containers.dockerPath": engine,
-    //     "dev.containers.extraArgs": [],
-    //     "dev.containers.defaultExtensions": [],
-    // };
+    const config: Record<string, string | string[] | undefined> = {
+        "dev.containers.dockerPath": engine,
+        "dev.containers.extraArgs": [],
+        "dev.containers.defaultExtensions": [],
+    };
 
-    // const spySettings = vi.spyOn(workspace, "getConfiguration");
-    // spySettings.mockImplementation((section?: string) => ({
-    //     get: (key: string) => config[section ? `${section}.${key}` : key],
-    //     has: (key: string) => (section ? `${section}.${key}` : key) in config,
-    //     inspect: () => undefined,
-    //     update: vi.fn(),
-    // }));
+    const spySettings = vi.spyOn(vscode.workspace, "getConfiguration");
+    spySettings.mockImplementation((section?: string) => ({
+        get: (key: string) => config[section ? `${section}.${key}` : key],
+        has: (key: string) => (section ? `${section}.${key}` : key) in config,
+        inspect: () => undefined,
+        update: vi.fn(),
+    }));
 
     const spyProdsJson = vi.spyOn(utils, "getProductJson");
     spyProdsJson.mockReturnValue(TEST_CODIUM_INFO);

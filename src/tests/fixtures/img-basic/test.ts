@@ -5,18 +5,24 @@ import { readFile, rename } from "node:fs/promises";
 import { setTimeout } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 
+import * as lfcl from "../../../engine/lifecycle";
+import * as consts from "../../../common/constants";
+
 import { run } from "../../../common/cmd";
-import { ContainerInspectResult, ContainerState, getGitConfig, xdgConfigHome } from "../../../engine/lifecycle";
 import { SshAgentRelay } from "../../../remote/exec-pipe/local";
+import { getWorkspaceId } from "../../../extension/workspace";
 import { ContainerConfig } from "../../../engine/container";
 import { consume, parseEnv } from "../../../common/utils";
 
 import { initMocks, setupFixture, jsonFormat, getMockSettings, TEST_CODIUM_INFO, getTestTimeout } from "../../common";
-import { DEVCONTAINER_SERVER_LISTEN_PORT, SERVER_DIR } from "../../../common/constants";
 
 const SETTINGS = getMockSettings();
 initMocks();
 
+const SERVER_DIR = consts.SERVER_DIR;
+const EXTENSION_ID = consts.EXTENSION_ID;
+const CONTAINER_CONFIG_VERSION = consts.CONTAINER_CONFIG_VERSION;
+const DEVCONTAINER_SERVER_LISTEN_PORT = consts.DEVCONTAINER_SERVER_LISTEN_PORT;
 const AGENT_SOCK_PATH = `/tmp/relay-engine-agent-${process.pid}.sock`;
 
 function createFakeAgent(): Promise<net.Server> {
@@ -36,7 +42,7 @@ describe.skipIf(!SETTINGS.dockerPath)("integration: lifecycle: img-basic", async
     const engine = SETTINGS.dockerPath;
 
     let cc: ContainerConfig;
-    let container: ContainerState;
+    let container: lfcl.ContainerState;
 
     const { localWsf, config } = await setupFixture({ name: "image-basic", testDir: __dirname });
     const devcPath = path.join(localWsf, ".devcontainer/devcontainer.json");
@@ -56,14 +62,14 @@ describe.skipIf(!SETTINGS.dockerPath)("integration: lifecycle: img-basic", async
         // TODO: use auto-detection
         cc = ContainerConfig.create(localWsf, devcPath, config, localEnv);
 
-        container = await ContainerState.create(localWsf, cc, SETTINGS);
+        container = await lfcl.ContainerState.create(localWsf, cc, SETTINGS);
     }, getTestTimeout(60));
 
     test("workspace mounts exists", async () => {
         const inspectResult = await run([engine, "inspect", container.getContainerName(), ...jsonFormat], { cwd: localWsf });
         expect(inspectResult.exit).eq(0);
 
-        const mounts = (JSON.parse(inspectResult.stdout.trim()) as ContainerInspectResult)["Mounts"];
+        const mounts = (JSON.parse(inspectResult.stdout.trim()) as lfcl.ContainerInspectResult)["Mounts"];
 
         const mountsFound: number = (() => {
             let found = 0;
@@ -117,6 +123,41 @@ describe.skipIf(!SETTINGS.dockerPath)("integration: lifecycle: img-basic", async
 
         const remoteEnvs = container.getConfig().getResolvedRemoteEnv(containerEnvs);
         expect(remoteEnvs.CUSTOM_LOCAL_ENV_CHECK).toBe("CUSTOM_LOCAL_VAR");
+    });
+
+    test("queryContainerLabels returns all 3 labels", async () => {
+        const labels = await lfcl.queryContainerLabels(cc);
+        expect(labels).toStrictEqual({
+            configId: cc.getConfigId(),
+            configVersion: CONTAINER_CONFIG_VERSION.version,
+            workspaceId: getWorkspaceId(cc.workspaceFolder),
+        });
+
+        // double-check from the horse's mouth
+        const res = await run(
+            [
+                engine,
+                "container",
+                "inspect",
+                container.getContainerName(),
+                "--format", "{{json .Config.Labels}}",
+            ],
+            { cwd: localWsf },
+        );
+        expect(res.exit).eq(0);
+
+        const raw = JSON.parse(res.stdout.trim()) as Record<string, string>;
+        // "open-remote-devcontainer.configId" -> "configId"
+        const ours = Object.fromEntries(
+            Object.entries(raw)
+                .filter(([k]) => k.startsWith(`${EXTENSION_ID}.`))
+                .map(([k, v]) => [k.slice(EXTENSION_ID.length + 1), v]),
+        );
+        expect(ours).toStrictEqual({
+            configId: cc.getConfigId(),
+            configVersion: `${CONTAINER_CONFIG_VERSION.version}`,
+            workspaceId: getWorkspaceId(cc.workspaceFolder),
+        });
     });
 
     test("server install: install script and health-check", async () => {
@@ -281,13 +322,13 @@ describe.skipIf(!SETTINGS.dockerPath)("integration: lifecycle: img-basic", async
 
     test("server install: post-install copies gitconfig", async () => {
         const containerEnvs = await container.getContainerEnv();
-        const cfgDir = xdgConfigHome(containerEnvs);
+        const cfgDir = lfcl.xdgConfigHome(containerEnvs);
         const remotePath = `${cfgDir}/git/config`;
 
         const result = await container.engineExec(["cat", remotePath]);
         expect(result.exit).eq(0);
 
-        const paths = getGitConfig(localEnv);
+        const paths = lfcl.getGitConfig(localEnv);
         const expected = await readFile(paths[0], "utf-8");
         expect(result.stdout).eq(expected);
 
@@ -295,7 +336,7 @@ describe.skipIf(!SETTINGS.dockerPath)("integration: lifecycle: img-basic", async
     });
 
     describe("copyGitConfig", () => {
-        const paths = getGitConfig(localEnv);
+        const paths = lfcl.getGitConfig(localEnv);
 
         const restore = async () => {
             try {
@@ -320,7 +361,7 @@ describe.skipIf(!SETTINGS.dockerPath)("integration: lifecycle: img-basic", async
 
             test(`${title} config not overwritten on second install`, async () => {
                 const containerEnvs = await container.getContainerEnv();
-                const cfgDir = xdgConfigHome(containerEnvs);
+                const cfgDir = lfcl.xdgConfigHome(containerEnvs);
                 const remotePath = `${cfgDir}/git/config`;
 
                 const marker = "do-not-overwrite";
@@ -336,7 +377,7 @@ describe.skipIf(!SETTINGS.dockerPath)("integration: lifecycle: img-basic", async
 
             test(`${title} config overwritten with force`, async () => {
                 const containerEnvs = await container.getContainerEnv();
-                const cfgDir = xdgConfigHome(containerEnvs);
+                const cfgDir = lfcl.xdgConfigHome(containerEnvs);
                 const remotePath = `${cfgDir}/git/config`;
 
                 const existing = await container.engineExec(["cat", remotePath]);
@@ -355,7 +396,7 @@ describe.skipIf(!SETTINGS.dockerPath)("integration: lifecycle: img-basic", async
 
             test(`${title}: rename/restore`, async () => {
                 const containerEnvs = await container.getContainerEnv();
-                const cfgDir = xdgConfigHome(containerEnvs);
+                const cfgDir = lfcl.xdgConfigHome(containerEnvs);
                 const remotePath = `${cfgDir}/git/config`;
 
                 await container.engineExec(["rm", remotePath]);
