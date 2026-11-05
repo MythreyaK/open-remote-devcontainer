@@ -10,7 +10,7 @@ import { BuildOptIntent } from "../common/globalState";
 import { getLogfilePath, getLogSink } from "./log";
 import { CONTAINER_CONFIG_VERSION, EXTENSION_ID } from "../common/constants";
 import { InternalError } from "./error";
-import { fmtErr, getEngineCmd } from "../common/utils";
+import { fmtErr } from "../common/utils";
 import { getExecCtx } from "../common/ctx/ctx";
 
 enum RebuildPrompt {
@@ -52,7 +52,7 @@ export async function openRemote(ctx: vscode.ExtensionContext, opts: BuildOpts =
     const parsedConfig = await parseDevcontainer(devcontainerJson);
     const cc = ContainerConfig.create(localWsf.fsPath, devcontainerJson.fsPath, parsedConfig);
     // TODO: prompt for version check force-rebuild
-    const stale = await isConfigStale(localWsf, cc);
+    const stale = await isConfigStale(cc);
 
     if (opts === BuildOpts.Default && (stale === Staleness.Stale || stale === Staleness.OlderConfigVer)) {
         const userOpt = await promptBuildOpt();
@@ -171,9 +171,8 @@ function promptBuildOpt() {
     );
 }
 
-export async function isConfigStale(localWsf: vscode.Uri, cc: ContainerConfig): Promise<Staleness> {
-    const cmd = getEngineCmd(await getExecCtx().getSettings());
-    const labels = await queryContainerLabels(cmd, localWsf.fsPath);
+export async function isConfigStale(cc: ContainerConfig): Promise<Staleness> {
+    const labels = await queryContainerLabels(cc);
 
     if (!labels) {
         return Staleness.Unknown;
@@ -201,7 +200,7 @@ export async function remotePromptRebuildIfStale(ctx: vscode.ExtensionContext) {
     const hostEnv = await getExecCtx().env();
     const cc = ContainerConfig.create(localWsf.fsPath, devcontainerJson.fsPath, parsedConfig, hostEnv.env);
 
-    isConfigStale(localWsf, cc).then((stale) => {
+    isConfigStale(cc).then((stale) => {
         // TODO: prompt for version check force-rebuild
         if (stale === Staleness.Stale || stale === Staleness.OlderConfigVer) {
             return promptBuildOpt().then(async (userOpt) => {

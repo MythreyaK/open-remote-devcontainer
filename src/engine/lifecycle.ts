@@ -46,6 +46,9 @@ export interface ContainerInspectResult {
         RW: boolean,
         Propagation: "shared" | "slave" | "private" | "unbindable" | "rshared" | "rslave" | "runbindable" | "rprivate",
     }[],
+    Config: {
+        Labels: Record<string, string>,
+    },
 };
 
 export interface ImageInspectResult {
@@ -842,14 +845,15 @@ function fixDockerImageInspect(engine: ContainerEngine, json: string): ImageInsp
  * @param workspaceFolder
  * @returns `undefined` if container doesn't exist. Otherwise supported labels {@link ContainerLabels}
  */
-export async function queryContainerLabels(cmd: string[], workspaceFolder: string): Promise<ContainerLabels | undefined> {
-    const containerName = ContainerConfig.getContainerName(workspaceFolder);
+export async function queryContainerLabels(cc: ContainerConfig): Promise<ContainerLabels | undefined> {
+    const cmd = getEngineCmd(await getExecCtx().getSettings());
+    const containerName = ContainerConfig.getContainerName(cc.workspaceFolder);
 
     const res = await run([
         ...cmd,
         "container", "inspect", containerName,
         "--format", "{{json .Config.Labels}}",
-    ], { cwd: workspaceFolder });
+    ], { cwd: cc.workspaceFolder });
 
     if (res.exit !== 0) { return undefined; }
 
