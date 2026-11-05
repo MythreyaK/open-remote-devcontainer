@@ -10,8 +10,8 @@ import { getWorkspaceId } from "../extension/workspace";
 const USERNS_CONFLICT_FLAGS = ["--userns", "--uidmap", "--gidmap"];
 
 export interface ExecOpts {
-    dir?: string,
     tty?: boolean,
+    workdir?: string,
     interactive?: boolean,
     withRemoteEnv?: boolean,
 };
@@ -234,10 +234,10 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
         ];
     }
 
-    public getExecArgs(containerId: string, remoteEnvProbe: NodeJS.ProcessEnv, { dir = "/", tty = false, interactive = false, withRemoteEnv = true }: ExecOpts = {}): string[] {
+    public getExecArgs(containerId: string, remoteEnvProbe: NodeJS.ProcessEnv, { workdir, tty = false, interactive = false, withRemoteEnv = true }: ExecOpts = {}): string[] {
         return [
             "exec",
-            "--workdir", dir,
+            ...(workdir ? ["--workdir", workdir] : []),
             ...this.addRemoteUser(),
             ...(withRemoteEnv ? this.addRemoteEnv(remoteEnvProbe) : []),
             (tty ? "-t" : ""),
