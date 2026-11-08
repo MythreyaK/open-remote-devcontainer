@@ -2,7 +2,7 @@ import * as path from "node:path";
 import * as crypto from "node:crypto";
 
 import * as schema from "../parser/schema";
-import { ConfigError, InternalError, ParseError } from "../extension/error";
+import { ConfigError, InternalError } from "../extension/error";
 import { HostUserInfo } from "../common/utils";
 import { CONTAINER_CONFIG_VERSION, EXTENSION_ID } from "../common/constants";
 import { getWorkspaceId } from "../extension/workspace";
@@ -31,9 +31,34 @@ export enum UserNsOpt {
     nomap = "nomap",
 };
 
-interface InferredWorkspace {
-    remoteWorkspace: string,
-    workspaceMount: string,
+interface ResolvedWorkspace {
+    /** container path to open and `cwd` for lifecycle commands, same as `${containerWorkspaceFolder}` */
+    workspaceFolder: string,
+
+    /** `--mount` spec for the workspace specified in the config.
+     * * `undefined`: Config `workspaceMount=""`; user explicitly declined a mount
+     * * default: `"source=<localWsf>,target=/workspaces/<localWsf basename>,type=bind"`
+     * * TODO: git worktree and git root support */
+    workspaceMount: string | undefined,
+
+    /** Source of the `workspaceMount`: The host path mounted in the container at `mountTarget`.
+     *
+     * Usually, it is the same as `localWsf` or local workspace folder, but if `workspaceMount` specifies
+     * a different directory that isn't the same as localWsf (say user mounts `${localWorkspaceFolder}/..`
+     * instead), then `mountSource` comes in handy because
+     * ```ts
+     * const localRelative = relative(mountSource, someLocalPath);
+     * const localPathOnContainer = path.join(mountTarget, localRelative);
+     * ```
+     * gives where `someLocalPath` appears inside the container. If `localRelative` starts with `..`, then the
+     * local path is not in the container with this mount specification (it might with user's other mount spec).
+     *
+     * `undefined`: when `workspaceMount=""` or when `workspaceMount` source is a volume
+     */
+    mountSource: string | undefined,
+
+    /** Target of `--mount`, where the local workspace appears in the container */
+    mountTarget: string | undefined,
 };
 
 export enum ContainerEngine {
@@ -60,7 +85,7 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
     public readonly engine: ContainerEngine;
     private readonly cfgPath: string;
     private readonly localEnv: NodeJS.ProcessEnv;
-    private readonly inferredMounts: InferredWorkspace;
+    private readonly resolvedWorkspace: ResolvedWorkspace;
 
     private constructor(workspaceFolder: string, cfgPath: string, cfg: T, localEnv: NodeJS.ProcessEnv, engine: ContainerEngine) {
         this.cfg = cfg;
@@ -71,53 +96,81 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
 
         // TODO: normalize mount
 
-        this.inferredMounts = ContainerConfig.getDefaultWorkspaceMount(this.cfg, this.workspaceFolder);
+        this.resolvedWorkspace = ContainerConfig.resolveWorkspace(this.cfg, this.workspaceFolder, this.localEnv);
     }
 
-    public static getDefaultWorkspaceMount(cfg: schema.Config, localWsf: string): InferredWorkspace {
+    public static resolveWorkspace(cfg: schema.Config, localWsf: string, localEnv: NodeJS.ProcessEnv = {}): ResolvedWorkspace {
         // if one of workspaceFolder and workspaceMount or neither are set, use
-        // defaults or infer the other
-        const wsMount = cfg.workspaceMount;
-        const remoteWsFolder = cfg.workspaceFolder;
+        // defaults or infer the other, even though spec says both must be specified,
+        // so do a best-guess of what's reasonable for a combo of options the user
+        // might specify
+
+        const localWsBasename = path.parse(localWsf).base;
+
+        const defaultRemoteTarget = `/workspaces/${localWsBasename}`;
+        const defaultWsMount = `source=${localWsf},target=${defaultRemoteTarget},type=bind`;
+
+        // workspaceFolder and the mount target can use interpolation variables, e.g.
+        // /workspaces/${localWorkspaceFolderBasename}. ${containerWorkspaceFolder} is defined
+        // by these, so it can't be used in them
+        if ((cfg.workspaceMount && cfg.workspaceMount.includes("${containerWorkspaceFolder"))
+          || (cfg.workspaceFolder && cfg.workspaceFolder.includes("${containerWorkspaceFolder"))
+        ) {
+            // This precondition should've been checked in schema parsing
+            throw new InternalError("Circular reference: workspaceFolder and workspaceMount cannot use '${containerWorkspaceFolder[Basename]}'");
+        }
+
+        const withLocals = (val: string) => interpolateLocal(val, localWsf, "", localEnv);
 
         // if empty, don't mount workspace
-        if (wsMount === "") {
+        if (cfg.workspaceMount === "") {
             return {
-                remoteWorkspace: remoteWsFolder ?? `/workspaces/${path.parse(localWsf).base}`,
-                workspaceMount: "",
+                // workspaceFolder could be undefined in the config but it's the user's
+                // responsibility to ensure this is specified or that the default exists
+                // in the container
+                workspaceFolder: withLocals(cfg.workspaceFolder ?? defaultRemoteTarget),
+                workspaceMount: undefined,
+                mountSource: undefined,
+                mountTarget: undefined, // can or should we infer this?
             };
         }
 
-        if (remoteWsFolder && !wsMount) {
+        if (cfg.workspaceFolder && !cfg.workspaceMount) {
             // remote location could be a subfolder of the standard mount
             // so don't update workspaceMount or workspaceFolder
-            const wsBasename = path.parse(localWsf).base;
             return {
-                remoteWorkspace: remoteWsFolder,
-                workspaceMount: `source=${localWsf},target=/workspaces/${wsBasename},type=bind`,
+                workspaceFolder: withLocals(cfg.workspaceFolder),
+                workspaceMount: defaultWsMount,
+                mountSource: localWsf,
+                mountTarget: defaultRemoteTarget,
             };
         }
-        else if (wsMount && !remoteWsFolder) {
-            const remoteWsf = schema.extractWorkspaceMount(wsMount);
-            if (remoteWsf.length !== 1) {
-                throw new ParseError("Invalid schema: expected exactly one source and target in workspaceMount");
-            }
+        else if (cfg.workspaceMount && !cfg.workspaceFolder) {
+            const remoteWsf = schema.extractWorkspaceMountTarget(cfg.workspaceMount);
+            const mountSource = schema.extractWorkspaceMountSource(cfg.workspaceMount);
             return {
-                remoteWorkspace: remoteWsf[0],
-                workspaceMount: wsMount,
+                workspaceFolder: withLocals(remoteWsf),
+                workspaceMount: cfg.workspaceMount,
+                mountSource: (mountSource !== undefined) ? withLocals(mountSource) : undefined,
+                mountTarget: withLocals(remoteWsf),
             };
         }
-        else if (wsMount && remoteWsFolder) {
+        else if (cfg.workspaceMount && cfg.workspaceFolder) {
+            const remoteWsf = schema.extractWorkspaceMountTarget(cfg.workspaceMount);
+            const mountSource = schema.extractWorkspaceMountSource(cfg.workspaceMount);
             return {
-                workspaceMount: wsMount,
-                remoteWorkspace: remoteWsFolder,
+                workspaceFolder: withLocals(cfg.workspaceFolder),
+                workspaceMount: cfg.workspaceMount,
+                mountSource: (mountSource !== undefined) ? withLocals(mountSource) : undefined,
+                mountTarget: withLocals(remoteWsf),
             };
         }
         else {
-            const wsBasename = path.parse(localWsf).base;
             return {
-                remoteWorkspace: `/workspaces/${wsBasename}`,
-                workspaceMount: `source=${localWsf},target=/workspaces/${wsBasename},type=bind`,
+                workspaceFolder: defaultRemoteTarget,
+                workspaceMount: defaultWsMount,
+                mountSource: localWsf,
+                mountTarget: defaultRemoteTarget,
             };
         }
     }
@@ -145,7 +198,7 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
             ...this.cfg.build.options,
             this.getResolvedBuildcontextDir(),
         ].filter(Boolean)
-            .map(e => interpolateLocal(e, this.workspaceFolder, this.getRemoteMountDir(), this.localEnv));
+            .map(e => interpolateLocal(e, this.workspaceFolder, this.getContainerWorkspaceFolder(), this.localEnv));
     }
 
     public getStage2BuildCmd(hostUserInfo: HostUserInfo, imgUser: string | undefined, { noCache = false }: { noCache?: boolean } = {}): string[] {
@@ -187,7 +240,7 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
             "-c",
             'trap "echo Got signal, exiting...; exit 0" SIGINT SIGTERM; while sleep 600 & wait $! ; do : ; done',
         ].filter(Boolean)
-            .map(e => interpolateLocal(e, this.workspaceFolder, this.getRemoteMountDir(), this.localEnv));
+            .map(e => interpolateLocal(e, this.workspaceFolder, this.getContainerWorkspaceFolder(), this.localEnv));
     }
 
     private addUserNsOpts(isPodman: boolean, remoteUser?: string) {
@@ -266,13 +319,13 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
 
     public getResolvedBuildcontextDir(this: ContainerConfig<schema.DockerfileDevcontainer>): string {
         const cfgDir = path.dirname(this.cfgPath);
-        const ret = interpolateLocal(this.cfg.build.context, this.workspaceFolder, this.getRemoteMountDir(), this.localEnv);
+        const ret = interpolateLocal(this.cfg.build.context, this.workspaceFolder, this.getContainerWorkspaceFolder(), this.localEnv);
         return path.resolve(cfgDir, ret);
     }
 
     public getResolvedDockerfilePath(this: ContainerConfig<schema.DockerfileDevcontainer>): string {
         const cfgDir = path.dirname(this.cfgPath);
-        const ret = interpolateLocal(this.cfg.build.dockerfile, this.workspaceFolder, this.getRemoteMountDir(), this.localEnv);
+        const ret = interpolateLocal(this.cfg.build.dockerfile, this.workspaceFolder, this.getContainerWorkspaceFolder(), this.localEnv);
         return path.resolve(cfgDir, ret);
     }
 
@@ -352,17 +405,39 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
         return [...extraArgs, ...this.cfg.runArgs];
     }
 
-    public getRemoteMountDir(): string {
-        if (this.cfg.workspaceMount === "") { return this.inferredMounts.remoteWorkspace; }
-        return schema.extractWorkspaceMount(
-            this.cfg.workspaceMount ? this.cfg.workspaceMount : this.inferredMounts.workspaceMount,
-        )[0];
+    /**
+     * per spec, `workspaceFolder`: the container path to open the window to, and `cwd` for lifecycle commands
+     */
+    public getContainerWorkspaceFolder(): string {
+        return this.resolvedWorkspace.workspaceFolder;
+    }
+
+    /**
+     * where the local workspace is mounted in the container.
+     *
+     * @returns `undefined` if no target mount (user explicitly asked with `workspaceMount: ""`)
+     */
+    public getWorkspaceMountTarget(): string | undefined {
+        return this.resolvedWorkspace.mountTarget;
+    }
+
+    /**
+     * Source location that is mounted in the container.
+     *
+     * @returns `undefined`: if no source bind-mount (user explicitly asked with `workspaceMount: ""`),
+     * or mount source is a volume
+     */
+    public getWorkspaceMountSource(): string | undefined {
+        return this.resolvedWorkspace.mountSource;
     }
 
     private addWorkspaceMount(relabel: boolean): string[] {
-        if (this.cfg.workspaceMount === "") { return []; }
-        if (!this.cfg.workspaceMount) { return ["--mount", `${this.inferredMounts.workspaceMount}${relabel ? ",relabel=shared" : ""}`]; }
-        else { return ["--mount", this.cfg.workspaceMount]; }
+        const mount = this.resolvedWorkspace.workspaceMount;
+        if (mount === undefined) { return []; }
+
+        // Relabel only the inferred default mount. A user-provided workspaceMount is passed as-is
+        if (!this.cfg.workspaceMount) { return ["--mount", `${mount}${relabel ? ",relabel=shared" : ""}`]; }
+        else { return ["--mount", mount]; }
     }
 
     private addMounts(): string[] {
@@ -411,7 +486,7 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
                 // Note: can't unset env from here ... handled with env -u in exec
             }
             else {
-                ret[k] = interpolateContainer(v, this.workspaceFolder, this.getRemoteMountDir(), this.localEnv, remoteEnvsProbe);
+                ret[k] = interpolateContainer(v, this.workspaceFolder, this.getContainerWorkspaceFolder(), this.localEnv, remoteEnvsProbe);
             }
         }
         return ret;
@@ -443,7 +518,7 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
     public getResolvedContainerEnv(): Record<string, string> {
         const ret: Record<string, string> = {};
         for (const [k, v] of Object.entries(this.cfg.containerEnv ?? {})) {
-            ret[k] = interpolateLocal(v, this.workspaceFolder, this.getRemoteMountDir(), this.localEnv);
+            ret[k] = interpolateLocal(v, this.workspaceFolder, this.getContainerWorkspaceFolder(), this.localEnv);
         }
         return ret;
     }

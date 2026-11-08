@@ -63,7 +63,7 @@ describe.skipIf(!SETTINGS.dockerPath)("integration: dockerfile-basic", async () 
         expect(containerEnvs.LOCAL_WSF).eq(localWsf);
         expect(containerEnvs.CENV_STATIC).eq("static-val");
 
-        const remoteWsf = cc.getRemoteMountDir();
+        const remoteWsf = cc.getContainerWorkspaceFolder();
         const remoteOut = await container.engineExec(["bash", "-c", "env -0"]);
         expect(remoteOut.exit).eq(0);
         const remoteEnvs = parseEnv(remoteOut.stdout);

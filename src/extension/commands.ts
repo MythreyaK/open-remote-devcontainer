@@ -84,7 +84,13 @@ export async function showDevcontainerFile() {
     const file = await workspace.findDevcontainerJson(localWsf);
     const parsedConfig = await parseDevcontainer(file);
     const cc = ContainerConfig.create(localWsf.fsPath, file.fsPath, parsedConfig);
-    vscode.commands.executeCommand("vscode.open", workspace.remapToCurrentAuthority(localWsf, file, cc.getRemoteMountDir()));
+    const mountTarget = cc.getWorkspaceMountTarget();
+    if (mountTarget === undefined && workspace.isRemoteDevcontainerSession()) {
+        // the local file isn't in the container when the workspace isn't mounted
+        vscode.window.showWarningMessage('`devcontainer.json` not found: Workspace not mounted (`workspaceMount: ""`)');
+        return;
+    }
+    vscode.commands.executeCommand("vscode.open", workspace.remapToCurrentAuthority(localWsf, file, mountTarget ?? ""));
 }
 
 export function showLogFile() {
@@ -111,7 +117,7 @@ export async function onRemoteReady(ctx: vscode.ExtensionContext): Promise<void>
             `Post Attach: ${name}`,
             "devcontainer",
             new vscode.ProcessExecution(cmdArgs[0], cmdArgs.slice(1), {
-                cwd: cc.getRemoteMountDir(),
+                cwd: cc.getContainerWorkspaceFolder(),
             }),
         );
         task.presentationOptions = {
@@ -156,7 +162,7 @@ async function _openRemote(ctx: vscode.ExtensionContext, localWsf: vscode.Uri, c
         vscode.Uri.from({
             scheme: "vscode-remote",
             authority: encodeRemoteAuthority(localWsf.fsPath),
-            path: cc.getRemoteMountDir(),
+            path: cc.getContainerWorkspaceFolder(),
         }),
     );
 }

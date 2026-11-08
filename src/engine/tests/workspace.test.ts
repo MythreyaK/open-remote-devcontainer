@@ -1,3 +1,4 @@
+import path from "node:path";
 import { describe, expect, test } from "vitest";
 
 import { ContainerConfig } from "../container";
@@ -8,12 +9,17 @@ import { initMocks } from "../../tests/common";
 initMocks();
 
 describe("workspace mounts", () => {
-    const localWsf = "/tmp/dir";
-    const cfgPath = "/tmp/dir/.devcontainer/devcontainer.json";
+    const localWsf = "/home/localuser/workspaces/someproject";
+    const cfgPath = "/home/localuser/workspaces/someproject/.devcontainer/devcontainer.json";
+    const localWsfBasename = path.parse(localWsf).base;
 
     const commonCfg = withDefaults({
         name: "test",
         image: "ubuntu:24.04",
+    });
+
+    test("sanity", () => {
+        expect(localWsfBasename).eq("someproject");
     });
 
     test("neither set: defaults", () => {
@@ -23,10 +29,12 @@ describe("workspace mounts", () => {
         expect(cc.isImageBased()).toBe(true);
         const createArgs = cc.getRunCreateCmd(cfg.image, "foobar");
 
-        expect(cc.getRemoteMountDir()).eq("/workspaces/dir");
+        expect(cc.getContainerWorkspaceFolder()).eq(`/workspaces/${localWsfBasename}`);
+        expect(cc.getWorkspaceMountSource()).eq(localWsf);
+        expect(cc.getWorkspaceMountTarget()).eq(`/workspaces/${localWsfBasename}`);
         expect(cc.cfg.workspaceFolder).toBeUndefined();
         expect(cc.cfg.workspaceMount).toBeUndefined();
-        expect(createArgs.join(" ")).includes(`--mount source=${localWsf},target=/workspaces/dir,type=bind`);
+        expect(createArgs.join(" ")).includes(`--mount source=${localWsf},target=/workspaces/${localWsfBasename},type=bind`);
     });
 
     test("both set: passthrough", () => {
@@ -40,14 +48,18 @@ describe("workspace mounts", () => {
             const cc = ContainerConfig.create(localWsf, cfgPath, cfg, {});
 
             expect(cc.cfg.workspaceFolder).eq(dir);
-            expect(cc.getRemoteMountDir()).eq("/custom/dir");
+            expect(cc.getContainerWorkspaceFolder()).eq(dir);
+            expect(cc.getWorkspaceMountSource()).eq(`${localWsf}/sub-folder`);
+            expect(cc.getWorkspaceMountTarget()).eq("/custom/dir");
 
             expect(cc.isImageBased()).toBe(true);
             const createArgs = cc.getRunCreateCmd(cfg.image, "foobar");
 
             expect(cfg.workspaceMount).toBeDefined();
+            if (!cfg.workspaceMount) { throw new Error("Expected cfg.workspaceMount to be defined!"); }
+
             expect(createArgs.join(" "))
-                .contains(` --mount ${cfg.workspaceMount?.replace("${localWorkspaceFolder}", localWsf)} `)
+                .contains(` --mount ${cfg.workspaceMount.replace("${localWorkspaceFolder}", localWsf)} `)
                 .not.contains("${localWorkspaceFolder}")
                 .not.contains("/custom/dir/subdir");
         }
@@ -60,11 +72,16 @@ describe("workspace mounts", () => {
         });
 
         const cc = ContainerConfig.create(localWsf, cfgPath, cfg, {});
+        const createArgs = cc.getRunCreateCmd(cfg.image, "foobar");
 
         expect(cc.isImageBased()).toBe(true);
         expect(cc.cfg.workspaceFolder).eq("/workspaces/myproject/src");
         expect(cc.cfg.workspaceMount).toBeUndefined();
-        expect(cc.getRemoteMountDir()).eq("/workspaces/dir");
+        expect(cc.getContainerWorkspaceFolder()).eq("/workspaces/myproject/src");
+        expect(cc.getWorkspaceMountSource()).eq(localWsf);
+        expect(cc.getWorkspaceMountTarget()).eq(`/workspaces/${localWsfBasename}`);
+        expect(createArgs.join(" "))
+            .contains(` --mount source=${localWsf},target=/workspaces/${localWsfBasename},type=bind `);
     });
 
     test("only workspaceFolder: monorepo subfolder", () => {
@@ -78,8 +95,11 @@ describe("workspace mounts", () => {
         expect(cc.isImageBased()).toBe(true);
         expect(cc.cfg.workspaceFolder).eq("/workspaces/dir/frontend");
         expect(cc.cfg.workspaceMount).toBeUndefined();
-        expect(cc.getRemoteMountDir()).eq("/workspaces/dir");
+        expect(cc.getContainerWorkspaceFolder()).eq("/workspaces/dir/frontend");
+        expect(cc.getWorkspaceMountSource()).eq(localWsf);
+        expect(cc.getWorkspaceMountTarget()).eq(`/workspaces/${localWsfBasename}`);
         expect(cc.getRunCreateCmd(cfg.image, "foobar").join(" "))
+            .contains(` --mount source=${localWsf},target=/workspaces/${localWsfBasename},type=bind `)
             .not.contains(cfg.workspaceFolder);
     });
 
@@ -92,7 +112,9 @@ describe("workspace mounts", () => {
         const cc = ContainerConfig.create(localWsf, cfgPath, cfg, {});
 
         expect(cc.cfg.workspaceFolder).toBeUndefined();
-        expect(cc.getRemoteMountDir()).eq("/workspaces/dir");
+        expect(cc.getContainerWorkspaceFolder()).eq("/workspaces/dir");
+        expect(cc.getWorkspaceMountSource()).eq(`${localWsf}/sub-folder`);
+        expect(cc.getWorkspaceMountTarget()).eq("/workspaces/dir");
 
         expect(cc.isImageBased()).toBe(true);
         const createArgs = cc.getRunCreateCmd(cfg.image, "foobar");
@@ -111,7 +133,9 @@ describe("workspace mounts", () => {
         const cc = ContainerConfig.create(localWsf, cfgPath, cfg, {});
         const cmd = cc.getRunCreateCmd(cfg.image, "tmp");
 
-        expect(cc.getRemoteMountDir()).toBe("/workspaces/dir");
+        expect(cc.getContainerWorkspaceFolder()).toBe(`/workspaces/${localWsfBasename}`);
+        expect(cc.getWorkspaceMountSource()).toBeUndefined();
+        expect(cc.getWorkspaceMountTarget()).toBeUndefined();
         expect(cmd).not.toContain("--mount");
     });
 
@@ -120,7 +144,9 @@ describe("workspace mounts", () => {
         const cc = ContainerConfig.create(localWsf, cfgPath, cfg, {});
         const cmd = cc.getRunCreateCmd(cfg.image, "tmp");
 
-        expect(cc.getRemoteMountDir()).toBe("/workspaces/dir");
+        expect(cc.getContainerWorkspaceFolder()).toBe(`/workspaces/${localWsfBasename}`);
+        expect(cc.getWorkspaceMountSource()).toBeUndefined();
+        expect(cc.getWorkspaceMountTarget()).toBeUndefined();
         expect(cmd).not.toContain("--mount");
     });
 
@@ -134,7 +160,9 @@ describe("workspace mounts", () => {
         const cc = ContainerConfig.create(localWsf, cfgPath, cfg, {});
         const cmd = cc.getRunCreateCmd(cfg.image, "tmp");
 
-        expect(cc.getRemoteMountDir()).toBe("/home/user/workspace");
+        expect(cc.getContainerWorkspaceFolder()).toBe("/home/user/workspace");
+        expect(cc.getWorkspaceMountSource()).toBeUndefined();
+        expect(cc.getWorkspaceMountTarget()).toBeUndefined();
         expect(cmd).not.toContain("--mount");
     });
 
@@ -146,5 +174,48 @@ describe("workspace mounts", () => {
         const cc_b = ContainerConfig.create(localWsf, cfgPath, cfg_b);
 
         expect(cc_a.getConfigId()).not.eq(cc_b.getConfigId());
+    });
+
+    test("volume workspaceMount: getWorkspaceMountSource is undefined", () => {
+        const cfg = withDefaults({ image: "ubuntu:24.04", workspaceMount: "source=myvol,target=/workspaces/vol" });
+        const cc = ContainerConfig.create(localWsf, cfgPath, cfg);
+
+        expect(cc.getWorkspaceMountSource()).toBeUndefined();
+        expect(cc.getWorkspaceMountTarget()).eq("/workspaces/vol");
+    });
+
+    test("workspaceFolder: local variables are interpolated", () => {
+        const cfg = withDefaults({
+            ...commonCfg,
+            workspaceFolder: "/workspaces/${localWorkspaceFolderBasename}/src",
+        });
+        const cc = ContainerConfig.create(localWsf, cfgPath, cfg, {});
+
+        expect(cc.getContainerWorkspaceFolder()).eq(`/workspaces/${localWsfBasename}/src`);
+        expect(cc.getWorkspaceMountSource()).eq(localWsf);
+        expect(cc.getWorkspaceMountTarget()).eq(`/workspaces/${localWsfBasename}`);
+    });
+
+    test("workspaceMount: local variables in the target are interpolated", () => {
+        const cfg = withDefaults({
+            ...commonCfg,
+            workspaceMount: "source=${localWorkspaceFolder}/tgt,target=/workspaces/${localWorkspaceFolderBasename},type=bind",
+        });
+        const cc = ContainerConfig.create(localWsf, cfgPath, cfg, {});
+
+        expect(cc.getContainerWorkspaceFolder()).eq(`/workspaces/${localWsfBasename}`);
+        expect(cc.getWorkspaceMountSource()).eq(`${localWsf}/tgt`);
+        expect(cc.getWorkspaceMountTarget()).eq(`/workspaces/${localWsfBasename}`);
+    });
+
+    test("workspaceFolder: ${containerWorkspaceFolder} in containerEnv uses the folder, not the mount target", () => {
+        const cfg = withDefaults({
+            ...commonCfg,
+            workspaceFolder: "/workspaces/dir/frontend",
+            containerEnv: { REMOTE_WSF: "${containerWorkspaceFolder}" },
+        });
+        const cc = ContainerConfig.create(localWsf, cfgPath, cfg, {});
+
+        expect(cc.getResolvedContainerEnv().REMOTE_WSF).eq("/workspaces/dir/frontend");
     });
 });

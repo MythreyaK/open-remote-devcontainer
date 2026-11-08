@@ -165,7 +165,7 @@ export class ContainerState {
                     // TODO: run in bash as a single exec instead? Might lose per-pid error reporting
                     return run([
                         ...this.cmd,
-                        ...this.cc.getExecArgs(cname, this.remoteEnvProbe, { workdir: this.cc.getRemoteMountDir() }),
+                        ...this.cc.getExecArgs(cname, this.remoteEnvProbe, { workdir: this.cc.getContainerWorkspaceFolder() }),
                         ...cmd,
                     ], { cwd: this.workspaceFolder });
                 }));

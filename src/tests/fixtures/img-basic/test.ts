@@ -85,7 +85,7 @@ describe.skipIf(!SETTINGS.dockerPath)("integration: lifecycle: img-basic", async
     });
 
     test("env probe / interpolation", async () => {
-        const remoteWsp = cc.getRemoteMountDir();
+        const remoteWsp = cc.getContainerWorkspaceFolder();
 
         const containerEnvs = await container.getContainerEnv();
         expect("PATH" in containerEnvs).toBe(true);

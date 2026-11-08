@@ -76,7 +76,31 @@ export const NonComposeBase_z = z.object({
     runArgs: z._default(z.optional(z.array(z.string())), []),
     shutdownAction: z._default(z.optional(ShutdownAction_z), "stopContainer"),
     overrideCommand: z._default(z.optional(z.boolean()), true),
+    /**
+     * Sets the default path that `devcontainer.json` supporting services or tools should open
+     * when connecting to the container. Defaults to the automatic source code mount location.
+     * Default:
+     * ```json
+     * {
+     *     "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/${localWorkspaceFolderBasename},type=bind",
+     *     "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}"
+     * }
+     * ```
+    */
     workspaceFolder: z.optional(minString),
+    /**
+     * Overrides the default local mount point for the workspace when the container is created.
+     * Supports the same values as the Docker CLI --mount flag. Environment and pre-defined
+     * variables may be referenced in the value.
+     *
+     * Default:
+     * ```json
+     * {
+     *     "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/${localWorkspaceFolderBasename},type=bind",
+     *     "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}"
+     * }
+     * ```
+    */
     workspaceMount: z.optional(z.string()),
 });
 
@@ -205,7 +229,8 @@ function postparseCheck(c: z.core.ParsePayload<z.infer<typeof ConfigSchemaBase>>
     // defaults handled in ContainerConfig
 
     if (val.workspaceMount) {
-        const targets = extractWorkspaceMount(val.workspaceMount);
+        const targets = extractMountTarget(val.workspaceMount);
+        const sources = extractMountSource(val.workspaceMount);
 
         if (targets.length === 0) {
             c.issues.push({
@@ -215,12 +240,49 @@ function postparseCheck(c: z.core.ParsePayload<z.infer<typeof ConfigSchemaBase>>
             });
         }
 
+        // no sources is okay for anonymous mounts
+        // TODO: but can a workspace be one? probably not, so fail for now
+        if (sources.length === 0) {
+            c.issues.push({
+                code: "custom",
+                input: val.workspaceMount,
+                message: "Could not detect a 'source=...' for bind mount in workspaceMount",
+            });
+        }
+
+        if (sources.length > 1) {
+            c.issues.push({
+                code: "custom",
+                input: val.workspaceMount,
+                message: "Detected multiple mount sources in key workspaceMount. Use 'mounts' for the rest",
+            });
+        }
+
         if (targets.length > 1) {
             c.issues.push({
                 code: "custom",
                 input: val.workspaceMount,
                 message: "Detected multiple mount targets in key workspaceMount. Use 'mounts' for the rest",
             });
+        }
+    }
+
+    const vars: { name: string, value: string | undefined }[] = [
+        { name: "workspaceFolder", value: val.workspaceFolder },
+        { name: "workspaceMount", value: val.workspaceMount },
+    ];
+
+    const checks = ["${containerWorkspaceFolder}", "${containerWorkspaceFolderBasename}"];
+
+    for (const { name, value } of vars) {
+        for (const check of checks) {
+            if (value && value.includes(check)) {
+                c.issues.push({
+                    code: "custom",
+                    input: value,
+                    message: `Circular reference: '${name}' cannot use '${check}'.`,
+                });
+            }
         }
     }
 }
@@ -249,7 +311,7 @@ export function extractMountTarget(mnt: string) {
     return targets;
 }
 
-export function extractMountSource(mnt: string) {
+function extractMountSource(mnt: string) {
     const matches = mnt.split(",");
 
     const targets: string[] = (() => {
@@ -265,6 +327,28 @@ export function extractMountSource(mnt: string) {
     return targets;
 }
 
-export function extractWorkspaceMount(mnt: string) {
-    return extractMountTarget(mnt);
+export function extractWorkspaceMountSource(mnt: string): string | undefined {
+    // without bind specified, it's a volume
+    if (!mnt.split(",").includes("type=bind")) { return undefined; }
+    else {
+        const ret = extractMountSource(mnt);
+        if (ret.length > 1) {
+            throw new Error("workspaceMount: mount specification must not have more than one `source=`");
+        }
+        if (ret.length !== 1) {
+            throw new Error("workspaceMount: expected one `source=` in mount specification");
+        }
+        return ret[0];
+    }
+}
+
+export function extractWorkspaceMountTarget(mnt: string): string {
+    const ret = extractMountTarget(mnt);
+    if (ret.length > 1) {
+        throw new Error("workspaceMount: mount specification must not have more than one `target=`");
+    }
+    if (ret.length !== 1) {
+        throw new Error("workspaceMount: expected one `target=` in mount specification");
+    }
+    return ret[0];
 }

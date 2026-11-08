@@ -111,7 +111,7 @@ describe("Parser tests", () => {
             ];
 
             for (const mount of mounts) {
-                expect(parser.extractWorkspaceMount(mount.test)).contains(mount.result);
+                expect(parser.extractWorkspaceMountTarget(mount.test)).contains(mount.result);
             }
         }
     });
@@ -126,6 +126,73 @@ describe("Parser tests", () => {
         const res = parser.ConfigSchema.safeParse(data);
         expect(res.success).toBe(false);
         expect(res.error?.message.search("not detect a 'target=...' mount")).greaterThan(0);
+    });
+
+    test("Reject ${containerWorkspaceFolder[Basename]} in workspaceFolder and workspaceMount", () => {
+        const data = [
+            {
+                name: "foo",
+                image: "ubuntu",
+                workspaceFolder: "/workdir/${containerWorkspaceFolderBasename}",
+            },
+            {
+                name: "foo",
+                image: "ubuntu",
+                workspaceFolder: "/workdir/${containerWorkspaceFolder}/subdir",
+            },
+            {
+                name: "foo",
+                image: "ubuntu",
+                workspaceMount: "source=/home/username/workdir,target=/workdirs/${containerWorkspaceFolder}/subdir",
+            },
+            {
+                name: "foo",
+                image: "ubuntu",
+                workspaceMount: "source=/home/username/workdir,target=/workdirs/${containerWorkspaceFolderBasename}/subdir",
+            },
+        ];
+
+        for (const spec of data) {
+            const res = parser.ConfigSchema.safeParse(spec);
+            expect(res.success).toBe(false);
+            expect(res.error?.message.search("Circular reference")).greaterThan(0);
+        }
+    });
+
+    test("Reject zero source or target matches in workspaceMount", () => {
+        {
+            const jsonbase = { name: "foo", image: "ubuntu", workspaceFolder: "/foo" };
+            const jsondatas = [
+                { ...jsonbase, workspaceMount: "source=/foo,type=bind" },
+                { ...jsonbase, workspaceMount: "target=/dir2/bar" },
+                { ...jsonbase, workspaceMount: "target=/dir2/bar,type=bind" },
+            ];
+
+            for (const data of jsondatas) {
+                const res = parser.ConfigSchema.safeParse(data);
+                expect(res.success).toBe(false);
+                expect(res.error?.message.search("not detect a")).greaterThan(0);
+            }
+        }
+    });
+
+    test("Reject multiple source matches in workspaceMount", () => {
+        {
+            const jsonbase = { name: "foo", image: "ubuntu", workspaceFolder: "/foo" };
+            const jsondatas = [
+                { ...jsonbase, workspaceMount: "source=/foo,target=/bar,source=/fooo" },
+                // TODO: this next one is a limitation ... "/dir1/foo,source=bar" is the entire path
+                { ...jsonbase, workspaceMount: 'source="/dir1/foo,source=bar",target=/dir2/bar,type=bind' },
+                // { ...jsonbase, "workspaceMount": 'source=/dir1/foo,target=/dir3/bar/target,consistency=cached,foo=bar' },
+                { ...jsonbase, workspaceMount: "source=/home/用户/target=项目,target=/workspace,source=проект,type=bind" },
+            ];
+
+            for (const data of jsondatas) {
+                const res = parser.ConfigSchema.safeParse(data);
+                expect(res.success).toBe(false);
+                expect(res.error?.message.search("multiple mount source")).greaterThan(0);
+            }
+        }
     });
 
     test("Reject multiple target matches in workspaceMount", () => {
