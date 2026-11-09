@@ -676,6 +676,7 @@ export class ContainerState {
         // mmmm code injection
         const statCmd = files.map((v, _) => `stat ${utils.shellEscape(v)}`).join(" || ");
 
+        getLogSink().info(`runPostInstall: getGitConfig: force copy: ${force}`);
         const execArgs = this.cc.getExecArgs(this.getContainerName(), this.remoteEnvProbe);
         const stat = await run([
             ...this.cmd,
@@ -688,6 +689,15 @@ export class ContainerState {
         if (stat.exit === 0 && !force) {
             getLogSink().info("runPostInstall: getGitConfig: remote container git config file detected, skipping copy");
             return false;
+        }
+        else if (stat.exit === 0 && force) {
+            getLogSink().info("runPostInstall: getGitConfig: force is true, will overwrite git config");
+        }
+        else if (stat.exit === 1) {
+            getLogSink().warn(`copyGitConfig: 'stat' file does not exist: ${formatCmdErr(stat)}`);
+        }
+        else {
+            getLogSink().error(`copyGitConfig: 'stat' error: ${formatCmdErr(stat)}`);
         }
 
         const remoteContent = await (async () => {
