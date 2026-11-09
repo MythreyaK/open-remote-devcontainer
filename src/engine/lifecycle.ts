@@ -880,7 +880,7 @@ export function xdgConfigHome(env: Record<string, string | undefined>) {
         throw new InternalError("HOME env var not present");
     }
 
-    return env.XDG_CONFIG_HOME ?? `${env.HOME}/.config`;
+    return env.XDG_CONFIG_HOME || `${env.HOME}/.config`;
 }
 
 export function getGitConfig(env: Record<string, string | undefined>) {
