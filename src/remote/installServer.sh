@@ -136,12 +136,21 @@ function kill_server_and_remove_all() {
 function download_server() {
     # to inject arch and os from the template string
     CODIUM_DOWNLOAD_URL="CODIUM_INJECT_DOWNLOAD_URL"
-    DOWNLOAD_TIMEOUT=300 # in seconds, 5 minutes
+    # Expect min 1Mibps, so ~12min DOWNLOAD_TIMEOUT for ~85MiB
+    # retry if speed < 64 KiB/s for more than 60 seconds.
+    DOWNLOAD_TIMEOUT=900 # in seconds, 15 minutes
     echo "INSTALL_SCRIPT_INFO: Downloading server from URL ${CODIUM_DOWNLOAD_URL} ..."
 
     # TODO: 10 for now because github downtime
     local CURL_ERR
-    if CURL_ERR=$(curl -fsSL --retry 10 "${CODIUM_DOWNLOAD_URL}" --connect-timeout 10 --max-time ${DOWNLOAD_TIMEOUT} -o /tmp/codium.tar.gz 2>&1); then
+    if CURL_ERR=$(curl -fsSL                        \
+            --retry 10 "${CODIUM_DOWNLOAD_URL}"     \
+            --speed-limit 65536 --speed-time 60     \
+            --connect-timeout 10                    \
+            --max-time ${DOWNLOAD_TIMEOUT}          \
+            --retry-max-time 300                    \
+            -o /tmp/codium.tar.gz                   \
+        2>&1); then
         return 0;
     fi
 
@@ -259,7 +268,11 @@ function wait_lock() {
         >& 127
         echo "INSTALL_SCRIPT_INFO: Install lock acquired";
     else
-        echo "INSTALL_SCRIPT_WARN: Install lock timeout";
+        printf '%s'           \
+            "INSTALL_SCRIPT_ERROR: Could not acquire install lock after 120s. A "   \
+            "parallel install is still running in this container. Please wait "     \
+            "or manually restart the container. Potential issue: slow network."     \
+            $'\n';
         print_envs_exit "${INSTALL_LOCK_TIMEOUT}";
         return 0;
     fi
