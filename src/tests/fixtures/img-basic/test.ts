@@ -58,11 +58,31 @@ describe.skipIf(!SETTINGS.dockerPath)("integration: lifecycle: img-basic", async
         SSH_AUTH_SOCK: AGENT_SOCK_PATH,
     };
 
-    test("create", async () => {
+    test("create container", async () => {
         // TODO: use auto-detection
         cc = ContainerConfig.create(localWsf, devcPath, config, localEnv);
 
         container = await lfcl.ContainerState.create(localWsf, cc, SETTINGS);
+    }, getTestTimeout(60));
+
+    test("crate container: creates env inject wrapper", async () => {
+        // env tests below should still check for correct env injection
+        // once we moved from exec [--env <...>, ...] to file wrapper,
+        // but still check for this file for early-fail and sanity
+        const res = await run(
+            [
+                engine,
+                "container",
+                "exec",
+                container.getContainerName(),
+                "sh",
+                "-c",
+                `stat \${HOME}/${SERVER_DIR}/.env.sh`,
+            ],
+            { cwd: localWsf },
+        );
+
+        expect(res.exit).toBe(0);
     }, getTestTimeout(60));
 
     test("workspace mounts exists", async () => {

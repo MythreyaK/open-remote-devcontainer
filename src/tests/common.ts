@@ -116,7 +116,14 @@ export async function setupFixture(opts: { name: string, testDir: string }): Pro
     const devcJson = await findDevcontainerJson(vscode.Uri.file(testDir));
     const config = await parseDevcontainer(devcJson);
 
+    const KEEP_CONTAINERS = process.env.KEEP_CONTAINERS;
+
     afterAll(async () => {
+        if (KEEP_CONTAINERS) {
+            console.info("KEEP_CONTAINERS was set, skipping container removal");
+            return;
+        }
+
         if (DEBUG_TESTS) { console.info(`Stopping and removing container ${containerName}`); }
         const proc1 = await run([engine, "container", "stop", containerName], { cwd: testDir });
         const proc2 = await run([engine, "container", "rm", containerName], { cwd: testDir });

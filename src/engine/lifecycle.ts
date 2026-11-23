@@ -106,6 +106,10 @@ export class ContainerState {
             throw new EngineError(`Failed to stop and remove container: ${containerExists.Id}`);
         }
 
+        // env file must exist before the first exec that uses withRemoteEnv (lifecycle cmds), so
+        // probe and write it as soon as the container runs. if `undefined`, container is already running
+        let envfile: string | undefined;
+
         let lifecycleCmds = true;
         if (containerExists === undefined) {
             containerId = await ret.createContainer();
@@ -114,7 +118,7 @@ export class ContainerState {
                 throw new Error(`Could not start container ${ret.getContainerName()}`);
             }
 
-            ret.remoteEnvProbe = await ret.getContainerEnv();
+            envfile = await ret.probeAndWriteEnvfile();
             lifecycleCmds &&= await ret.runLifecycleCmd(LifecycleCmd.onCreate)
               && await ret.runLifecycleCmd(LifecycleCmd.updateContent)
               && await ret.runLifecycleCmd(LifecycleCmd.postCreate)
@@ -122,6 +126,8 @@ export class ContainerState {
         }
         else if (!containerExists.State.Running) {
             containerId = await ret.startContainer();
+            // a stopped container keeps its old env file, which may be stale: rewrite before postStart
+            envfile = await ret.probeAndWriteEnvfile();
             lifecycleCmds &&= await ret.runLifecycleCmd(LifecycleCmd.postStart);
         }
         else {
@@ -132,8 +138,57 @@ export class ContainerState {
             throw new Error("Could not start container. Check logs");
         }
 
-        ret.remoteEnvProbe = await ret.getContainerEnv();
+        if (envfile === undefined) {
+            await ret.probeAndWriteEnvfile();
+        }
+        else if (ret.cc.remoteEnvUsesContainerEnv()) {
+            // required in case lifecycle cmds updated envs. Only matters if remoteEnv
+            // interpolates ${containerEnv:...}
+            ret.remoteEnvProbe = await ret.getContainerEnv();
+            const updated = ret.generateEnvfile();
+            if (updated !== envfile) { await ret.writeEnvfile(updated); }
+        }
         return ret;
+    }
+
+    /** @returns the written env file */
+    private async probeAndWriteEnvfile(): Promise<string> {
+        this.remoteEnvProbe = await this.getContainerEnv();
+        const envfile = this.generateEnvfile();
+        await this.writeEnvfile(envfile);
+        return envfile;
+    }
+
+    private generateEnvfile(): string {
+        return generateEnvfile(this.cc.getResolvedRemoteEnv(this.remoteEnvProbe), this.cc.getUnsetRemoteEnvs());
+    }
+
+    private async writeEnvfile(envWrapperScript: string) {
+        const envFile = `\${HOME}/${SERVER_DIR}/.env.sh`;
+        const ret = await run([
+            ...this.cmd,
+            ...this.cc.getExecArgs(this.getContainerName(), this.remoteEnvProbe, {
+                workdir: "/",
+                interactive: true,
+                withRemoteEnv: false,
+            }),
+            "sh",
+            "-c",
+            // umask first: new dir and file are private from the start.
+            // tmp + mv: concurrent execs never source a partial file
+            `umask 077                          \
+            && mkdir -p \${HOME}/${SERVER_DIR}  \
+            && cat > ${envFile}-$$              \
+            && mv ${envFile}-$$ ${envFile}`,
+        ], {
+            cwd: this.workspaceFolder,
+            stdin: envWrapperScript,
+        });
+
+        if (ret.exit !== 0) {
+            // every exec withRemoteEnv would fail with "cannot open .env.sh" otherwise
+            throw new InstallError(`writeEnvfile: Failed to write envfile wrapper: ${formatCmdErr(ret)}`);
+        }
     }
 
     private async runInitializeCmd() {
@@ -883,6 +938,29 @@ export async function queryContainerLabels(cc: ContainerConfig): Promise<Contain
 
 export async function readStage2Dockerfile() {
     return await fs.readFile(STAGE2_DOCKERFILE_LOCATION, { encoding: "utf-8" });
+}
+
+/**
+ * Env file wrapper run as `sh <file> <cmd...>`: sets and unsets remoteEnv, then `exec`s the command
+ */
+export function generateEnvfile(envsToInject: Record<string, string>, envsToRemove: string[]): string {
+    const envSetLines = Object.entries(envsToInject)
+        .map(([k, v]) => `export ${k}=${utils.shellEscape(v)}`);
+    const envUnsetLines = envsToRemove
+        .map(e => `unset ${e}`);
+
+    return [
+        "#!/bin/sh",
+        "# This file serves as a wrapper to inject new envs that a user",
+        "# specifies, as a way to prevent docker exec --env <val>... from",
+        "# showing up in cmdline (/proc/*/cmdline) and ps",
+        "",
+        ...envSetLines,
+        ...envUnsetLines,
+        "",
+        "exec \"$@\"",
+        "", // final newline
+    ].join("\n");
 }
 
 export function xdgConfigHome(env: Record<string, string | undefined>) {

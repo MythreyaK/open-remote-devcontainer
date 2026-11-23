@@ -1,12 +1,15 @@
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { describe, expect, test } from "vitest";
 
 import * as schema from "../../parser/schema";
 import { ContainerConfig, ContainerLabelNames } from "../container";
 import { getWorkspaceId } from "../../extension/workspace";
 
+import { generateEnvfile } from "../lifecycle";
 import { sanityCheck, withDefaults } from "./common";
-import { CONTAINER_CONFIG_VERSION } from "../../common/constants";
+import { CONTAINER_CONFIG_VERSION, SERVER_DIR } from "../../common/constants";
+
 import { initMocks } from "../../tests/common";
 
 initMocks();
@@ -264,8 +267,10 @@ describe("lifecycle: dockerfile", () => {
             });
 
             const cc = ContainerConfig.create(localWsf, cfgPath, newCfg, localEnv);
-            const execCmd = cc.getExecArgs(cc.getConfigId(), {}).join(" ");
-            expect(execCmd).includes(`${cc.getConfigId()} env -u Local2Env -u LOCALENV5`);
+            // unsets moved from `exec <cid> env -u ...` into the env file wrapper
+            // unset has its own tests now, with the new wrapper
+            expect(cc.getUnsetRemoteEnvs()).toStrictEqual(["Local2Env", "LOCALENV5"]);
+            expect(cc.getExecArgs(cc.getConfigId(), {}).join(" ")).not.includes("env -u");
         });
     });
 });
@@ -346,37 +351,39 @@ describe("exec args", () => {
     const localWsf = "/tmp/dir";
     const cfgPath = "/tmp/dir/.devcontainer/devcontainer.json";
 
-    test("withRemoteEnv=true injects --env and env -u", () => {
+    const envWrapper = `sh -c exec sh "\${HOME}/${SERVER_DIR}/.env.sh" "$@" sh`;
+
+    test("withRemoteEnv=true uses env wrapper script (no values in args)", () => {
         const cfg = withDefaults({
             image: "ubuntu",
             remoteEnv: { EDITOR: "vim", UNSET_ME: null, KEEP: "yes" },
             remoteUser: "dev",
         });
         const cc = ContainerConfig.create(localWsf, cfgPath, cfg, {});
-        const args = cc.getExecArgs("cid123", { PATH: "/usr/bin" }).join(" ");
+        const args = cc.getExecArgs("cid123", { PATH: "/usr/bin" });
 
-        expect(args)
-            .includes("--env EDITOR=vim")
-            .includes("--env KEEP=yes")
-            .includes("env -u UNSET_ME")
+        expect(args.join(" "))
+            .includes(`cid123 ${envWrapper}`)
             .includes("-u dev");
 
-        expect(args).not.includes("UNSET_ME=");
+        // the wrapper must be last, so the command lands in "$@"
+        expect(args.at(-1)).eq("sh");
+
+        expect(args.join(" ")).not.includes("vim");
+        expect(args.join(" ")).not.includes("--env");
+        expect(args.join(" ")).not.includes("env -u");
     });
 
-    test("partial opts still includes defaults", () => {
-        const cfg = withDefaults({
-            image: "ubuntu",
-            remoteEnv: { SSH_AUTH_SOCK: "/tmp/ssh.sock", UNSET_ME: null },
-            remoteUser: "dev",
-        });
+    test("partial opts keep the other defaults (withRemoteEnv stays on)", () => {
+        // this is the regression test for the destructuring / losing defaults bug
+        const cfg = withDefaults({ image: "ubuntu", remoteUser: "dev" });
         const cc = ContainerConfig.create(localWsf, cfgPath, cfg, {});
-        const args = cc.getExecArgs("cid123", {}, { interactive: true }).join(" ");
+        const args = cc.getExecArgs("cid123", {}, { interactive: true });
 
-        expect(args)
-            .includes("--env SSH_AUTH_SOCK=/tmp/ssh.sock")
-            .includes("env -u UNSET_ME")
-            .includes("-i");
+        // docker flags go before the container id, the env wrapper after it
+        const cidInx = args.indexOf("cid123");
+        expect(args.slice(0, cidInx)).contains("-i");
+        expect(args.slice(cidInx + 1).join(" ")).eq(envWrapper);
     });
 
     test("withRemoteEnv=false skips all remoteEnv injection", () => {
@@ -394,6 +401,7 @@ describe("exec args", () => {
 
         expect(args).not.includes("--env");
         expect(args).not.includes("env -u");
+        expect(args).not.includes(".env.sh");
     });
 
     test("unset null remoteEnv envs from devcontainer.json", () => {
@@ -528,5 +536,56 @@ describe("normalizeLifecycleCmd", () => {
             c: [],
         });
         expect(result).toStrictEqual({});
+    });
+});
+
+describe("env file wrapper", () => {
+    // run the generated wrapper with host sh, like `docker exec <cid> sh <file> <cmd...>`
+    // this just runs the same script text without a file where $0 is sh and "$@" is cmd,
+    // for "simplicity" (we don't wanna create tmpfiles, but yea the cmd/args looks gnarly)
+    function runWrapper(script: string, cmd: string[], env: NodeJS.ProcessEnv = {}) {
+        return spawnSync("sh", ["-c", script, "sh", ...cmd], { env: { PATH: process.env.PATH, ...env }, encoding: "utf-8" });
+    }
+
+    test("exports, unsets, then execs the command", () => {
+        const script = generateEnvfile({ EDITOR: "vim" }, ["UNSET_ME"]);
+        const lines = script.split("\n");
+
+        expect(lines).contains("export EDITOR='vim'");
+        expect(lines).contains("unset UNSET_ME");
+        expect(lines.at(-2)).eq("exec \"$@\"");
+        expect(script.endsWith("\n")).toBe(true);
+    });
+
+    test("values round-trip through sh", () => {
+        // should hanle quotes, newlines, $, backslashes correctly
+        const values = {
+            QUOTE: "it's",
+            MULTI: "line one\nline two",
+            DOLLAR: "$HOME ${PATH} $(echo no) `echo no`",
+            BACKSLASH: "a\\b\\nc",
+            EMPTY: "",
+        };
+        const res = runWrapper(generateEnvfile(values, []), ["env", "-0"]);
+        expect(res.status).eq(0);
+
+        const env = Object.fromEntries(res.stdout.split("\0").filter(Boolean).map((l) => {
+            const i = l.indexOf("=");
+            return [l.slice(0, i), l.slice(i + 1)];
+        }));
+        for (const [k, v] of Object.entries(values)) {
+            expect(env[k]).eq(v);
+        }
+    });
+
+    test("unset removes inherited envs", () => {
+        const res = runWrapper(generateEnvfile({}, ["UNSET_ME"]), ["sh", "-c", "echo \"${UNSET_ME-unset}\""], { UNSET_ME: "x" });
+        expect(res.stdout.trim()).eq("unset");
+    });
+
+    test("exit code and args pass through exec", () => {
+        const res = runWrapper(generateEnvfile({}, []), ["sh", "-c", "echo \"$1\"; exit 7", "sh", "a b"]);
+        expect(res.stdout.trim()).eq("a b");
+        expect(res.status).eq(7);
     });
 });

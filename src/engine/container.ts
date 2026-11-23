@@ -4,7 +4,7 @@ import * as crypto from "node:crypto";
 import * as schema from "../parser/schema";
 import { ConfigError, InternalError } from "../extension/error";
 import { HostUserInfo } from "../common/utils";
-import { CONTAINER_CONFIG_VERSION, EXTENSION_ID } from "../common/constants";
+import { CONTAINER_CONFIG_VERSION, EXTENSION_ID, SERVER_DIR } from "../common/constants";
 import { getWorkspaceId } from "../extension/workspace";
 
 const USERNS_CONFLICT_FLAGS = ["--userns", "--uidmap", "--gidmap"];
@@ -287,16 +287,19 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
         ];
     }
 
-    public getExecArgs(containerId: string, remoteEnvProbe: NodeJS.ProcessEnv, { workdir, tty = false, interactive = false, withRemoteEnv = true }: ExecOpts = {}): string[] {
+    public getExecArgs(containerId: string, _remoteEnvProbe: NodeJS.ProcessEnv, { workdir, tty = false, interactive = false, withRemoteEnv = true }: ExecOpts = {}): string[] {
         return [
             "exec",
             ...(workdir ? ["--workdir", workdir] : []),
             ...this.addRemoteUser(),
-            ...(withRemoteEnv ? this.addRemoteEnv(remoteEnvProbe) : []),
+            // ...(withRemoteEnv ? this.addRemoteEnv(remoteEnvProbe) : []),
             (tty ? "-t" : ""),
             (interactive ? "-i" : ""),
             containerId,
-            ...(withRemoteEnv ? this.getUnsetRemoteEnvArgs() : []),
+            // ${HOME} is expanded in the container for the -u user, same as in writeEnvfile, so this
+            // works before the env probe. "sh" fills $0, the command after it lands in "$@"
+            ...(withRemoteEnv ? ["sh", "-c", `exec sh "\${HOME}/${SERVER_DIR}/.env.sh" "$@"`, "sh"] : []),
+            // ...(withRemoteEnv ? this.getUnsetRemoteEnvArgs() : []),
         ].filter(Boolean);
     }
 
@@ -494,25 +497,45 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
 
     /**
      *
+     * @returns all ENVs as a list that have undefined / null values
+     */
+    public getUnsetRemoteEnvs(): string[] {
+        const unsetEnvs = Object.entries(this.cfg.remoteEnv ?? {})
+            .filter(([_, v]) => v === null)
+            .flatMap(([k, _]) => [k]);
+
+        return unsetEnvs;
+    }
+
+    /**
+     *
      * @returns env -u ENV1 -u ENV2 for all ENVs that have undefined / null values
      *          To be used with docker exec <container> env -u ENV ... <cmd>
      */
     public getUnsetRemoteEnvArgs(): string[] {
-        const unsetEnvs = Object.entries(this.cfg.remoteEnv ?? {})
-            .filter(([_, v]) => v === null)
-            .flatMap(([k, _]) => ["-u", k]);
+        const unsetEnvs = this.getUnsetRemoteEnvs();
 
-        if (unsetEnvs.length > 0) { return ["env", ...unsetEnvs]; }
+        if (unsetEnvs.length > 0) { return ["env", ...unsetEnvs.flatMap(k => ["-u", k])]; }
         else { return []; }
     }
 
-    private addRemoteEnv(remoteEnvsProbe: NodeJS.ProcessEnv): string[] {
-        const ret: string[] = [];
+    // unused since remoteEnv moved to the env file wrapper (see ContainerState.writeEnvfile)
+    // private addRemoteEnv(remoteEnvsProbe: NodeJS.ProcessEnv): string[] {
+    //     const ret: string[] = [];
+    //
+    //     for (const [k, v] of Object.entries(this.getResolvedRemoteEnv(remoteEnvsProbe))) {
+    //         ret.push("--env", `${k}=${v}`);
+    //     }
+    //     return ret;
+    // }
 
-        for (const [k, v] of Object.entries(this.getResolvedRemoteEnv(remoteEnvsProbe))) {
-            ret.push("--env", `${k}=${v}`);
-        }
-        return ret;
+    /**
+     * @returns true if any remoteEnv value interpolates `${containerEnv:...}`, i.e. the resolved
+     *          remoteEnv depends on the env probe
+     */
+    public remoteEnvUsesContainerEnv(): boolean {
+        return Object.values(this.cfg.remoteEnv ?? {})
+            .some(v => typeof v === "string" && v.includes("${containerEnv:"));
     }
 
     public getResolvedContainerEnv(): Record<string, string> {
