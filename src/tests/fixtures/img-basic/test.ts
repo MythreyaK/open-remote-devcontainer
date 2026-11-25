@@ -136,6 +136,22 @@ describe.skipIf(!SETTINGS.dockerPath)("integration: lifecycle: img-basic", async
         expect(remoteEnvs.WORKSPACE_MIX).eq(`${localWsf}:${containerEnvs.CONTAINER_ENV2}`);
     });
 
+    test("remoteEnv: invalid / readonly keys are filtered, wrapped execs still work", async () => {
+        // the fixture has bad remoteEnv keys "INVALID-KEY" and "UID" in remoteEnv. If they
+        // make it to envfile, then exitcode should be non-zero since they should cause an
+        // error
+        expect(cc.cfg.remoteEnv).not.toHaveProperty("INVALID-KEY");
+        expect(cc.cfg.remoteEnv).not.toHaveProperty("UID");
+
+        const res = await container.engineExec(["sh", "-c", "env -0"]);
+        expect(res.exit).eq(0);
+
+        const remoteEnvs = parseEnv(res.stdout);
+        expect(remoteEnvs.WITH_DEFAULT).eq("fallback");
+        expect(remoteEnvs).not.toHaveProperty("INVALID-KEY");
+        expect(remoteEnvs.UID).not.eq("1234");
+    });
+
     test("getResolvedRemoteEnv uses injected custom local env at create time", async () => {
         const containerEnvs = await container.getContainerEnv();
         expect("CUSTOM_LOCAL_ENV" in containerEnvs).toBe(false);

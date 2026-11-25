@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import * as assert from "assert";
 
 import * as parser from "../schema";
+import { filterRemoteEnv, isValidRemoteEnvName } from "../parser";
 
 describe("Parser tests", () => {
     test("Parse mounts", () => {
@@ -367,5 +368,35 @@ describe("Parser tests", () => {
         assert.ok(parser.isDockerfileBased(result));
         expect(result.build.context).toBe(".");
         expect(result.build.options).toStrictEqual([]);
+    });
+});
+
+describe("remoteEnv filters invalid keys", () => {
+    test("isValidRemoteEnvName: shell variable names only, no readonly vars", () => {
+        for (const ok of ["FOO", "foo", "_FOO", "FOO_1", "_", "PATH", "HOME"]) {
+            expect(isValidRemoteEnvName(ok), ok).toBe(true);
+        }
+        for (const bad of [
+            "", "1FOO", "MY-VAR", "MY VAR", "A=B", "FOO;rm",
+            "$FOO", "ÜwÜ", "UID", "EUID", "PPID", "SHELLOPTS",
+        ]) {
+            expect(isValidRemoteEnvName(bad), bad).toBe(false);
+        }
+    });
+
+    test("filterRemoteEnv: keeps valid keys (including null)", () => {
+        const { remoteEnv, filtered } = filterRemoteEnv({
+            "KEEP": "x",
+            "UNSET_ME": null,
+            "MY-VAR": "y",
+            "UID": "1234",
+        });
+        expect(remoteEnv).toStrictEqual({ KEEP: "x", UNSET_ME: null });
+        expect(filtered).toStrictEqual(["MY-VAR", "UID"]);
+    });
+
+    test("filterRemoteEnv: nothing filtered", () => {
+        expect(filterRemoteEnv({ A: "1" })).toStrictEqual({ remoteEnv: { A: "1" }, filtered: [] });
+        expect(filterRemoteEnv({})).toStrictEqual({ remoteEnv: {}, filtered: [] });
     });
 });

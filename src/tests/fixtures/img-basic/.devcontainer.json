@@ -14,6 +14,8 @@
         "EMPTY_DEFAULT": "${localEnv:NONEXISTENT:}",
         "WORKSPACE_MIX": "${localWorkspaceFolder}:${containerEnv:CONTAINER_ENV2}",
         "CUSTOM_LOCAL_ENV_CHECK": "${localEnv:CUSTOM_LOCAL_ENV:FAIL}",
+        "INVALID-KEY": "filtered",  // should be filtered
+        "UID": "1234",              // should be filtered
     },
     "mounts": [
         {

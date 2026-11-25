@@ -15,7 +15,18 @@ export async function parseDevcontainer(arg: string | vscode.Uri): Promise<schem
         getLogSink().debug(`parseDevcontainer(${arg.length}: string):`);
         const parseInfo = schema.ConfigSchema.safeParse(jc.parse(arg));
         if (parseInfo.success) {
-            return parseInfo.data;
+            if (parseInfo.data.remoteEnv === undefined) {
+                return parseInfo.data;
+            }
+
+            const { remoteEnv, filtered } = filterRemoteEnv(parseInfo.data.remoteEnv);
+            if (filtered.length > 0) {
+                getLogSink().warn(
+                    `parseDevcontainer: ignoring invalid/readonly remoteEnv keys:
+                        [${filtered.map(e => `'${e}'`).join(", ")}]`,
+                );
+            }
+            return { ...parseInfo.data, remoteEnv };
         }
         else {
             throw new ParseError(`Parse error: ${parseInfo.error}`);
@@ -36,3 +47,22 @@ export async function parseDevcontainer(arg: string | vscode.Uri): Promise<schem
     }
 }
 /* eslint-enable @typescript-eslint/unified-signatures */
+
+export function isValidRemoteEnvName(name: string): boolean {
+    const SHELL_READONLY_VARS = ["UID", "EUID", "PPID", "BASHOPTS", "SHELLOPTS", "BASH_VERSINFO"];
+    const GOOD_ENVNAME_REGEX = /^[A-Za-z_][A-Za-z0-9_]*$/;
+    return GOOD_ENVNAME_REGEX.test(name) && !SHELL_READONLY_VARS.includes(name);
+}
+
+/**
+ * @returns `remoteEnv` without the keys that fail `isValidRemoteEnvName`, and the removed keys
+ */
+export function filterRemoteEnv(remoteEnv: schema.RemoteEnv): { remoteEnv: schema.RemoteEnv, filtered: string[] } {
+    const kept: schema.RemoteEnv = {};
+    const filtered: string[] = [];
+    for (const [k, v] of Object.entries(remoteEnv)) {
+        if (isValidRemoteEnvName(k)) { kept[k] = v; }
+        else { filtered.push(k); }
+    }
+    return { remoteEnv: kept, filtered };
+}
