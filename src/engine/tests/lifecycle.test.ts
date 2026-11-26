@@ -6,8 +6,9 @@ import * as schema from "../../parser/schema";
 import { ContainerConfig, ContainerLabelNames } from "../container";
 import { getWorkspaceId } from "../../extension/workspace";
 
-import { generateEnvfile } from "../lifecycle";
+import { generateEnvfile, getProcInjectedEnv } from "../lifecycle";
 import { sanityCheck, withDefaults } from "./common";
+import { mergePaths } from "../mergePaths";
 import { CONTAINER_CONFIG_VERSION, SERVER_DIR } from "../../common/constants";
 
 import { initMocks } from "../../tests/common";
@@ -587,5 +588,49 @@ describe("env file wrapper", () => {
         const res = runWrapper(generateEnvfile({}, []), ["sh", "-c", "echo \"$1\"; exit 7", "sh", "a b"]);
         expect(res.stdout.trim()).eq("a b");
         expect(res.status).eq(7);
+    });
+});
+
+describe("probed env for processes", () => {
+    // mergePaths is a verbatim copy of devcontainers/cli, so just sanity-check its integration
+
+    test("mergePaths: login PATH kept, dropped container entries after their preceding shared entry", () => {
+        expect(mergePaths("/home/u/bin:/usr/bin:/bin", "/usr/local/go/bin:/usr/bin:/bin", false))
+            .eq("/usr/local/go/bin:/home/u/bin:/usr/bin:/bin");
+
+        expect(mergePaths("/a:/c", "/a:/b:/c", false)).eq("/a:/b:/c");
+
+        // nothing dropped and no duplicates
+        expect(mergePaths("/x:/usr/bin", "/usr/bin", false)).eq("/x:/usr/bin");
+    });
+
+    test("mergePaths: dropped sbin dirs only re-added for root", () => {
+        const shell = "/home/u/bin:/usr/bin:/bin";
+        const container = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+        expect(mergePaths(shell, container, false)).eq("/usr/local/bin:/home/u/bin:/usr/bin:/bin");
+        expect(mergePaths(shell, container, true))
+            .eq("/usr/local/sbin:/usr/local/bin:/usr/sbin:/home/u/bin:/usr/bin:/sbin:/bin");
+    });
+
+    test("getProcInjectedEnv: drops PWD, merges PATH, drops invalid env keys", () => {
+        const filtered = getProcInjectedEnv({
+            "PWD": "/root",
+            "BASH_FUNC_foo%%": "() { :; }",
+            "SHELLOPTS": "braceexpand",
+            "HOME": "/root",
+            "XDG_CONFIG_HOME": "/root/.xdg",
+            "PATH": "/root/bin:/usr/bin",
+        }, "/usr/local/go/bin:/usr/bin", true);
+
+        expect(filtered).toStrictEqual({
+            HOME: "/root",
+            XDG_CONFIG_HOME: "/root/.xdg",
+            PATH: "/usr/local/go/bin:/root/bin:/usr/bin",
+        });
+    });
+
+    test("getProcInjectedEnv: no merge without a container PATH or with an empty login PATH", () => {
+        expect(getProcInjectedEnv({ PATH: "/a:/b" }, undefined, false)).toStrictEqual({ PATH: "/a:/b" });
+        expect(getProcInjectedEnv({ PATH: "" }, "/usr/bin", false)).toStrictEqual({ PATH: "" });
     });
 });

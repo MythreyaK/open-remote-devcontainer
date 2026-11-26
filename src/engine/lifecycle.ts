@@ -8,11 +8,13 @@ import { getExecCtx } from "../common/ctx/ctx";
 import { getLogSink } from "../extension/log";
 import { formatCmdErr } from "../common/spawn";
 import { ExecCtxKind } from "../common/ctx/execCtx";
+import { isValidRemoteEnvName } from "../parser/parser";
 import { NotificationLevel, showNotification } from "../extension/workspace";
 import { EngineError, InstallError, InternalError } from "../extension/error";
 import { parseEnv, getHostUserInfo, getProductJson, getEngineCmd, fmtErr } from "../common/utils";
 import { DEVCONTAINER_SERVER_LISTEN_PORT, CAT_PIPE_STDIN_WORKAROUND, SERVER_DIR } from "../common/constants";
 import { ContainerConfig, ContainerEngine, ContainerLabelNames, ContainerLabels, LifecycleCmd } from "./container";
+import { mergePaths } from "./mergePaths";
 
 import * as utils from "../common/utils";
 import * as settings from "../common/settings";
@@ -71,7 +73,15 @@ export class ContainerState {
     private readonly productJson: utils.ProductJson;
 
     private remoteEnvProbe: Record<string, string> = {};
-    // private imageId: string;
+
+    // un-mutated $PATH of a plain exec (image ENV + containerEnv) straight out of the
+    // container before we mess with it
+    private containerBasePATHEnv: string | undefined;
+
+    /** whether the the exec user (-u remoteUser, or the image's user) is root. If so,
+     * PATH merge keeps dropped sbin dirs (see {@link mergePaths})
+    */
+    private execUserIsRoot = false;
 
     private constructor(workspaceFolder: string, cc: ContainerConfig, cmd: string[], opts: BuildOpts = BuildOpts.Default) {
         this.workspaceFolder = path.resolve(workspaceFolder);
@@ -141,10 +151,11 @@ export class ContainerState {
         if (envfile === undefined) {
             await ret.probeAndWriteEnvfile();
         }
-        else if (ret.cc.remoteEnvUsesContainerEnv()) {
-            // required in case lifecycle cmds updated envs. Only matters if remoteEnv
-            // interpolates ${containerEnv:...}
-            ret.remoteEnvProbe = await ret.getContainerEnv();
+        else {
+            // required in case lifecycle cmds updated envs: the probe also provides HOME and
+            // XDG_CONFIG_HOME (gitconfig copy, server dir), so always re-probe. The env file only
+            // changes if remoteEnv interpolates ${containerEnv:...}, so rewrite only if it differs
+            await ret.probeEnv();
             const updated = ret.generateEnvfile();
             if (updated !== envfile) { await ret.writeEnvfile(updated); }
         }
@@ -153,14 +164,56 @@ export class ContainerState {
 
     /** @returns the written env file */
     private async probeAndWriteEnvfile(): Promise<string> {
-        this.remoteEnvProbe = await this.getContainerEnv();
+        await this.probeEnv();
         const envfile = this.generateEnvfile();
         await this.writeEnvfile(envfile);
         return envfile;
     }
 
+    private async probeEnv() {
+        this.remoteEnvProbe = await this.getContainerEnv();
+        ({ path: this.containerBasePATHEnv, isRoot: this.execUserIsRoot } = await this.getContainerBasePath());
+    }
+
+    /** PATH of a plain exec, and whether the exec user is root (one exec for both) */
+    private async getContainerBasePath(): Promise<{ path: string, isRoot: boolean }> {
+        const probePATHRes = await run([
+            ...this.cmd,
+            ...this.cc.getExecArgs(this.getContainerName(), {}, { withRemoteEnv: false }),
+            "sh",
+            "-c",
+            "id -u && printenv PATH",
+        ], { cwd: this.workspaceFolder });
+
+        const [uid, containerPath] = probePATHRes.stdout
+            .trim()
+            .split("\n")
+            .map(e => e.trim());
+
+        if (probePATHRes.exit !== 0 || !uid || !containerPath) {
+            throw new EngineError(`getContainerBasePath: could not query the container's PATH: ${formatCmdErr(probePATHRes)}`);
+        }
+
+        return { path: containerPath, isRoot: uid === "0" };
+    }
+
     private generateEnvfile(): string {
-        return generateEnvfile(this.cc.getResolvedRemoteEnv(this.remoteEnvProbe), this.cc.getUnsetRemoteEnvs());
+        // per spec 'userEnvProbe', the probed env should reach the tools' processes
+        // with remoteEnv added on top
+
+        // if remoteEnv.PATH exists, the user explicitly set the PATH for exec commands, so don't
+        // merge in that case (e.g., "${containerEnv:PATH}:/some:/path/s"). In that case,
+        // just return what the user asked for
+        const userSetRemotePATH = (this.cc.cfg.remoteEnv !== undefined) && ("PATH" in this.cc.cfg.remoteEnv);
+
+        // setting undefined here effectively means no merge and just interpolates what the user asked for
+        const containerEnv = userSetRemotePATH ? undefined : this.containerBasePATHEnv;
+        const env = {
+            ...getProcInjectedEnv(this.remoteEnvProbe, containerEnv, this.execUserIsRoot),
+            ...this.cc.getResolvedRemoteEnv(this.remoteEnvProbe),
+        };
+
+        return generateEnvfile(env, this.cc.getUnsetRemoteEnvs());
     }
 
     private async writeEnvfile(envWrapperScript: string) {
@@ -938,6 +991,25 @@ export async function queryContainerLabels(cc: ContainerConfig): Promise<Contain
 
 export async function readStage2Dockerfile() {
     return await fs.readFile(STAGE2_DOCKERFILE_LOCATION, { encoding: "utf-8" });
+}
+
+/**
+ * The env (without `remoteEnv` from devcontainer.json) to inject into the process
+ * Adds PATH from the login shell too, so non-login exec-ed procs get these envs too.
+ *
+ * returned vals are validated: removes `PWD` and invalid env keys with {@link isValidRemoteEnvName}
+ */
+export function getProcInjectedEnv(probe: Record<string, string>, containerBasePATHEnv: string | undefined, rootUser: boolean): Record<string, string> {
+    const ret: Record<string, string> = {};
+    for (const [k, v] of Object.entries(probe)) {
+        if (k === "PWD" || !isValidRemoteEnvName(k)) { continue; }
+        ret[k] = v;
+    }
+
+    if (ret.PATH && containerBasePATHEnv) {
+        ret.PATH = mergePaths(ret.PATH, containerBasePATHEnv, rootUser);
+    }
+    return ret;
 }
 
 /**
