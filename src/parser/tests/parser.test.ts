@@ -222,6 +222,35 @@ describe("Parser tests", () => {
         }
     });
 
+    test("extractWorkspaceMount*: options without '=' are skipped", () => {
+        // options without "=" in them (like readonly) are not key=value
+        // they should be skipped when looking for source or target
+        expect(parser.extractWorkspaceMountTarget("source=/a,target=/b,readonly")).eq("/b");
+        expect(parser.extractWorkspaceMountSource("source=/a,target=/b,type=bind,readonly")).eq("/a");
+    });
+
+    test("extractWorkspaceMount*: other key=value options are skipped by key name", () => {
+        expect(parser.extractWorkspaceMountTarget("source=/a,target=/b,consistency=cached,foo=bar")).eq("/b");
+    });
+
+    test("extractWorkspaceMount*: values may contain '='", () => {
+        expect(parser.extractWorkspaceMountTarget("source=/a,target=/b=c")).eq("/b=c");
+        expect(parser.extractWorkspaceMountSource("source=/a=b,target=/c,type=bind")).eq("/a=b");
+    });
+
+    test("extractWorkspaceMount*: a value containing 'target=' is not a second target", () => {
+        expect(parser.extractWorkspaceMountSource("source=/a/target=x,target=/b,type=bind")).eq("/a/target=x");
+        expect(parser.extractWorkspaceMountTarget("source=/a/target=x,target=/b,type=bind")).eq("/b");
+    });
+
+    test("extractWorkspaceMount*: zero or multiple source/target matches throw", () => {
+        // postparseCheck rejects these first, the functions should throw on their own too
+        expect(() => parser.extractWorkspaceMountTarget("source=/a")).toThrow("expected one `target=`");
+        expect(() => parser.extractWorkspaceMountTarget("target=/a,dst=/b")).toThrow("more than one `target=`");
+        expect(() => parser.extractWorkspaceMountSource("target=/a,type=bind")).toThrow("expected one `source=`");
+        expect(() => parser.extractWorkspaceMountSource("source=/a,src=/b,target=/c,type=bind")).toThrow("more than one `source=`");
+    });
+
     test("splitMountOpts: quoting like docker / podman", () => {
         expect(parser.splitMountOpts("type=bind,source=/a,target=/b"))
             .toStrictEqual(["type=bind", "source=/a", "target=/b"]);

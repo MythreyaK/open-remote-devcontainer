@@ -68,14 +68,32 @@ describe("lifecycle: image", () => {
         const createArgs = cc.getRunCreateCmd(imgCfg.image, "foobar").join(" ");
         expect(createArgs)
             .includes("run -d ")
-            .includes("-u foo ")
-            .includes("-p 100 -p 123:456 -p 5040:5012 ")
-            .includes(`-v ${localWsf}:${localEnv.HOME}/projects/${localWsfBase} `)
-            .includes("--mount source=/tmp/dir/sub-folder,target=/workspace/dir,type=bind,consistency=cached ")
-            .includes("--env MY_ENV1=MY_VAL1=/foo/bar --env HOME=/foo/bar ")
-            .includes("--device /dev/kfd --pid host ")
-            .includes("--cap-add CAP_BPF --cap-add CAP_CHOWN ")
-            .includes("--security-opt seccomp=unconfined --security-opt no-new-privileges=true ");
+            .includes(" -u foo ")
+            .includes(" -p 100 -p 123:456 -p 5040:5012 ")
+            .includes(` --mount type=bind,source=${localWsf},target=${localEnv.HOME}/projects/${localWsfBase} `)
+            .includes(" --mount type=bind,source=/a,target=/b ")
+            .includes(" --mount source=/c,target=/d,type=bind ")
+            .includes(" --mount source=/tmp/dir/sub-folder,target=/workspace/dir,type=bind,consistency=cached ")
+            .includes(" --env MY_ENV1=MY_VAL1=/foo/bar --env HOME=/foo/bar ")
+            .includes(" --device /dev/kfd --pid host ")
+            .includes(" --cap-add CAP_BPF --cap-add CAP_CHOWN ")
+            .includes(" --security-opt seccomp=unconfined --security-opt no-new-privileges=true ");
+    });
+
+    test("create cmd: all mounts, in order, nothing extra", () => {
+        // 3 from `mounts` (2 objects, 1 string), then workspaceMount
+        const cc = ContainerConfig.create(localWsf, cfgPath, imgCfg, localEnv);
+        const args = cc.getRunCreateCmd(imgCfg.image, "foobar");
+        const mounts = args.flatMap((a, i) => (
+            (a === "--mount" || a === "-v") ? [`${a} ${args[i + 1]}`] : []
+        ));
+
+        expect(mounts).toStrictEqual([
+            `--mount type=bind,source=${localWsf},target=${localEnv.HOME}/projects/${localWsfBase}`,
+            "--mount type=bind,source=/a,target=/b",
+            "--mount source=/c,target=/d,type=bind",
+            "--mount source=/tmp/dir/sub-folder,target=/workspace/dir,type=bind,consistency=cached",
+        ]);
     });
 
     test("create cmd: single (non-array) appPort", () => {
@@ -96,13 +114,21 @@ describe("lifecycle: image", () => {
         expect(args).includes("--init");
     });
 
-    test("run cmd: string mounts use '--mount' flag", () => {
+    test("run cmd: all object mounts use '--mount' by default", () => {
         const cc = ContainerConfig.create(localWsf, cfgPath, imgCfg, localEnv);
         const runArgs = cc.getRunCreateCmd(imgCfg.image, "foobar").join(" ");
         expect(runArgs)
             .includes("run ")
-            .includes(" --mount source=/c,target=/d,type=bind ")
-            .includes(" -v /a:/b ");
+            .includes(` --mount type=bind,source=${localWsf},target=${localEnv.HOME}/projects/${localWsfBase} `)
+            .includes(" --mount type=bind,source=/a,target=/b ");
+    });
+
+    test("run cmd: string mounts passed as-is", () => {
+        const cc = ContainerConfig.create(localWsf, cfgPath, imgCfg, localEnv);
+        const runArgs = cc.getRunCreateCmd(imgCfg.image, "foobar").join(" ");
+        expect(runArgs)
+            .includes("run ")
+            .includes(" --mount source=/c,target=/d,type=bind ");
     });
 });
 

@@ -445,12 +445,11 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
 
         // Relabel only the inferred default mount. A user-provided workspaceMount is passed as-is
         if (!this.cfg.workspaceMount) { return ["--mount", `${mount}${relabel ? ",relabel=shared" : ""}`]; }
-        else { return ["--mount", mount]; }
-    }
-
-    // 🚓 wee-woo-wee-woo
-    private _interpol(val: string) {
-        return interpolateLocal(val, this.workspaceFolder, this.getContainerWorkspaceFolder(), this.localEnv);
+        // interpolate here for mount specifically (when the main call already does interpolation),
+        // because we need to handle mount escaping (which isn't the usual escaping) if the
+        // interpolated paths contain comma or quotes
+        // TODO: remove top-level interpolation and handle it per-option?
+        else { return ["--mount", this.interpolateMountSpec(mount)]; }
     }
 
     private addMounts(): string[] {
@@ -459,31 +458,43 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
         if (this.cfg.mounts) {
             for (const mount of this.cfg.mounts) {
                 if (typeof mount === "string") {
-                    ret.push("--mount", mount);
-                }
-                else if (mount.type === "bind") {
-                    if (!mount.source) {
-                        throw new ConfigError("Bind mount requires both source and target");
-                    }
-                    if (mount.options) {
-                        ret.push("-v", `${mount.source}:${mount.target}:${mount.options}`);
-                    }
-                    else {
-                        ret.push("-v", `${mount.source}:${mount.target}`);
-                    }
+                    // interpolate here for mount specifically (when the main call already does interpolation),
+                    // because we need to handle mount escaping (which isn't the usual escaping) if the
+                    // interpolated paths contain comma or quotes
+                    // TODO: remove top-level interpolation and handle it per-option?
+                    ret.push("--mount", this.interpolateMountSpec(mount));
                 }
                 else {
-                    let mnt = "";
-                    // TODO: This is order-dependent. Cleanup later?
-                    if (mount.source) {
-                        mnt += `${mount.source}:`;
+                    if (mount.type === "bind" && !mount.source) {
+                        throw new ConfigError("Bind mount requires both source and target");
                     }
 
-                    mnt += mount.target;
-                    if (mount.options) {
-                        mnt += `:${mount.options}`;
+                    // Both the check for the ':' in the path (for -v) and quotes (for --mount)
+                    // need the real paths, so interpolate first
+                    const mnt = this.interpolateMount(mount);
+
+                    if (this.engine === ContainerEngine.podman) {
+                        // podman ftw: --mount takes the -v short options too (ro, z, Z, propagation)
+                        ret.push("--mount", this.asMountOption(mnt));
                     }
-                    ret.push("-v", mnt);
+                    else {
+                        // docker, or an engine we couldn't detect (e.g. docker.exe or helper scripts)
+                        // docker's rules also work on podman, W podman
+                        const args = this.dockerMountArgs(mnt);
+                        if (args === undefined) {
+                            const mntInfo = [
+                                mnt.source,
+                                mnt.target,
+                            ].filter(Boolean).join(" -> ");
+
+                            throw new ConfigError(
+                                `Cannot express ${mntInfo} with docker: \`--mount\` does not support '${mnt.options}', `
+                                + "and `-v` does not support ':' in paths. Remove the options or rename the path.",
+                            );
+                        }
+
+                        ret.push(...args);
+                    }
                 }
             }
         }
@@ -693,6 +704,88 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
     public static _getStage2ImageName(wsf: string): string {
         return `${ContainerConfig._getStage1ImageName(wsf)}-uid`;
     }
+
+    // 🚓 wee-woo-wee-woo
+    private _interpol(val: string) {
+        return interpolateLocal(val, this.workspaceFolder, this.getContainerWorkspaceFolder(), this.localEnv);
+    }
+
+    /**
+     * A user's `--mount` spec can't be interpolated and escaped correctly as a single string, as
+     * mount options have different escaping rules. Un-escaped commas and quotes in the interpolated
+     * values become bad options. So split the user-provided options first, interpolate the parts,
+     * re-quote with {@link schema.safeMount}, and then `.join(",")` them.
+     *
+     * The top-level call {@link getRunCreateCmd} interpolates again, which should be fine, but
+     * TODO: should perhaps keep interpolation to all the direct calls that getRunCreateCmd uses.
+     */
+    private interpolateMountSpec(mnt: string): string {
+        return schema
+            .splitMountOpts(mnt)
+            .map((opt) => {
+                const eq = opt.indexOf("=");
+                if (eq === -1) {
+                    return this._interpol(opt);
+                }
+                else {
+                    const optName = opt.slice(0, eq);
+                    const optValInterp = this._interpol(opt.slice(eq + 1));
+                    return schema.safeMount(optName, optValInterp);
+                }
+            })
+            .join(",");
+    }
+
+    /**
+     * Return a `--mount <opt>` from {@link schema.Mount}
+     * This does NOT do any validation (--mount docker supported flags checks),
+     */
+    private asMountOption(mount: schema.Mount) {
+        return [
+            `type=${mount.type}`,
+            mount.source ? schema.safeMount("source", mount.source) : undefined,
+            schema.safeMount("target", mount.target),
+            mount.options,
+        ].filter(Boolean).join(",");
+    }
+
+    /**
+     * Return a `-v <opt>` from {@link schema.Mount}: `[source:]target[:options]`.
+     * This does NOT run docker validation (-v has no escaping, so a ':' in a path breaks it),
+     * expects an interpolated mount ({@link interpolateMount})
+     */
+    private asVolumeOption(mount: schema.Mount) {
+        return [
+            mount.source,
+            mount.target,
+            mount.options,
+        ].filter(Boolean).join(":");
+    }
+
+    /**
+     * Docker args for a {@link schema.Mount}
+     *
+     * See {@link getDockerMountFlag} and {@link getDockerMountFlag}
+     *
+     * @returns
+     * * `[ --mount/-v from getDockerMountFlag, <interpolated --mount/-v opts> ]`
+     * * `undefined` if docker can't express the mount
+     *
+     */
+    /** source and target with `${localWorkspaceFolder}` etc. interpolated, before checks and quoting */
+    private interpolateMount(mount: schema.Mount): schema.Mount {
+        return {
+            ...mount,
+            ...(mount.source !== undefined ? { source: this._interpol(mount.source) } : {}),
+            target: this._interpol(mount.target),
+        };
+    }
+
+    private dockerMountArgs(mount: schema.Mount): ["--mount" | "-v", string] | undefined {
+        const flag = getDockerMountFlag(mount);
+        if (flag === undefined) { return undefined; }
+        return [flag, flag === "--mount" ? this.asMountOption(mount) : this.asVolumeOption(mount)];
+    }
 }
 
 export function interpolateLocal(val: string, localWorkspace: string, remoteWorkspace: string, localEnv: NodeJS.ProcessEnv) {
@@ -735,4 +828,29 @@ export function interpolateEnv(envStr: string, procEnv: NodeJS.ProcessEnv, envHo
         }
     }
     return ret;
+}
+
+/**
+ * Which flag to use with docker for a given {@link schema.Mount}
+ *
+ * docker `--mount` can't relabel SELinux (`z`/`Z`) and uses other names for `-v`'s short
+ * options (`rslave`, `nocopy`, `cached`, ...). So returns
+ * * `--mount`: no options, or only `ro` / `readonly`
+ * * `-v`: any other option, if no path has a `:` (a leading Windows drive letter is fine)
+ * * `undefined`: any other option AND a `:` in a path, so neither flag works
+ */
+export function getDockerMountFlag(mnt: schema.Mount): "--mount" | "-v" | undefined {
+    const mountOk = mnt.options === undefined
+      || mnt.options.split(",").every(o => o === "ro" || o === "readonly");
+
+    if (mountOk) { return "--mount"; }
+
+    // can't use mount at this point, so see if the path has a ':'. If it does,
+    // can't mount
+    // else, can get away with -v
+
+    const hasColon = (mnt.source?.replace(/^[A-Za-z]:/, "").includes(":") ?? false)
+      || mnt.target.includes(":");
+
+    return hasColon ? undefined : "-v";
 }

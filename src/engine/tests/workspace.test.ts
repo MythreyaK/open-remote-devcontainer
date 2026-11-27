@@ -35,6 +35,34 @@ describe("workspace mounts", () => {
         expect(mount).eq('"source=/home/shrek/my so-called ""proj"", ""work""","target=/workspaces/my so-called ""proj"", ""work""",type=bind');
     });
 
+    test("user mounts: ${localWorkspaceFolder} with a comma or quote is interpolated per option and quoted", () => {
+        const weird = '/home/shrek/my so-called "proj", "work"';
+        const quotedSrc = '"source=/home/shrek/my so-called ""proj"", ""work"""';
+
+        // quoting for `mount: [{...}, ...]` is handled in mount.test.ts
+
+        const cfg = withDefaults({
+            ...commonCfg,
+            workspaceFolder: "/workspaces/x",
+            workspaceMount: "source=${localWorkspaceFolder},target=/workspaces/x,type=bind",
+            mounts: [
+                "source=${localWorkspaceFolder}/data,target=/data,type=bind",
+                // already quoted by the user = same result, quoted only where needed
+                '"source=${localWorkspaceFolder}",target=/w2,type=bind,readonly',
+            ],
+        });
+        const cc = ContainerConfig.create(weird, `${weird}/devcontainer.json`, cfg, {});
+        expect(cc.getWorkspaceMountSource()).eq(weird);
+
+        const args = cc.getRunCreateCmd("ubuntu:24.04", "foo");
+        const mounts = args.flatMap((a, i) => (a === "--mount" ? [args[i + 1]] : []));
+        expect(mounts).toStrictEqual([
+            '"source=/home/shrek/my so-called ""proj"", ""work""/data",target=/data,type=bind',
+            `${quotedSrc},target=/w2,type=bind,readonly`,
+            `${quotedSrc},target=/workspaces/x,type=bind`,
+        ]);
+    });
+
     test("neither set: defaults", () => {
         const cfg = commonCfg;
         const cc = ContainerConfig.create(localWsf, cfgPath, cfg, {});
