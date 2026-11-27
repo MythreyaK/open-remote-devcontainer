@@ -22,6 +22,19 @@ describe("workspace mounts", () => {
         expect(localWsfBasename).eq("someproject");
     });
 
+    test("default mount: comma or quote in the local path is quoted, values stay unquoted", () => {
+        const weird = '/home/shrek/my so-called "proj", "work"';
+        const cc = ContainerConfig.create(weird, `${weird}/.devcontainer/devcontainer.json`, commonCfg, {});
+
+        expect(cc.getWorkspaceMountSource()).eq(weird);
+        expect(cc.getWorkspaceMountTarget()).eq('/workspaces/my so-called "proj", "work"');
+        expect(cc.getContainerWorkspaceFolder()).eq('/workspaces/my so-called "proj", "work"');
+
+        const args = cc.getRunCreateCmd("ubuntu:24.04", "foo");
+        const mount = args[args.indexOf("--mount") + 1];
+        expect(mount).eq('"source=/home/shrek/my so-called ""proj"", ""work""","target=/workspaces/my so-called ""proj"", ""work""",type=bind');
+    });
+
     test("neither set: defaults", () => {
         const cfg = commonCfg;
         const cc = ContainerConfig.create(localWsf, cfgPath, cfg, {});

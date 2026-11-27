@@ -108,7 +108,12 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
         const localWsBasename = path.parse(localWsf).base;
 
         const defaultRemoteTarget = `/workspaces/${localWsBasename}`;
-        const defaultWsMount = `source=${localWsf},target=${defaultRemoteTarget},type=bind`;
+        // quoted if the path has a comma or quote
+        const defaultWsMount = [
+            schema.safeMount("source", localWsf),
+            schema.safeMount("target", defaultRemoteTarget),
+            "type=bind",
+        ].join(",");
 
         // workspaceFolder and the mount target can use interpolation variables, e.g.
         // /workspaces/${localWorkspaceFolderBasename}. ${containerWorkspaceFolder} is defined

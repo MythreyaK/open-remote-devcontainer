@@ -228,7 +228,25 @@ function postparseCheck(c: z.core.ParsePayload<z.infer<typeof ConfigSchemaBase>>
     // spec claims both workspaceFolder and workspaceMount must be set, or both must be unset
     // defaults handled in ContainerConfig
 
-    if (val.workspaceMount) {
+    const mountQuotingError = (() => {
+        if (!val.workspaceMount) { return undefined; }
+        try {
+            splitMountOpts(val.workspaceMount);
+            return undefined;
+        }
+        catch (e: unknown) {
+            return e instanceof Error ? e.message : JSON.stringify(e);
+        }
+    })();
+
+    if (mountQuotingError) {
+        c.issues.push({
+            code: "custom",
+            input: val.workspaceMount,
+            message: mountQuotingError,
+        });
+    }
+    else if (val.workspaceMount) {
         const targets = extractMountTarget(val.workspaceMount);
         const sources = extractMountSource(val.workspaceMount);
 
@@ -295,41 +313,106 @@ export function isDockerfileBased(config: Config): config is DockerfileDevcontai
     return "build" in config && config.build !== undefined && "dockerfile" in config.build;
 }
 
-export function extractMountTarget(mnt: string) {
-    const matches = mnt.split(",");
+/**
+ * Splits a `--mount` spec into its options the way docker and podman do (Go `encoding/csv`, one
+ * record, strict quotes). An option can be quoted as a whole, `"source=/a,b"`, with `""` for a
+ * literal quote. Quoting only the value, `source="/a,b"`, is an error in both engines, replicated
+ * here. Throws on bad quoting.
+ *
+ * Same rules as both engines (Apache-2.0), which parse `--mount` with Go's encoding/csv:
+ * - podman: https://github.com/containers/podman/blob/fb80e70998d721ce6f52ed150e0afc2b3d042776/pkg/specgenutilexternal/mount.go#L11-L36 \
+ *   license: https://github.com/containers/podman/blob/fb80e70998d721ce6f52ed150e0afc2b3d042776/LICENSE
+ *
+ * - docker: https://github.com/docker/cli/blob/2ca2ee70dcb304f61be9558818aa770f6b911dd4/opts/mount.go#L24-L31 \
+ *   license: https://github.com/docker/cli/blob/2ca2ee70dcb304f61be9558818aa770f6b911dd4/LICENSE
+ */
+export function splitMountOpts(mnt: string): string[] {
+    const opts: string[] = [];
+    let i = 0;
 
-    const targets: string[] = (() => {
-        const tgt: string[] = [];
-        for (const match of matches) {
-            if (match.startsWith("target=")) {
-                tgt.push(match.replace("target=", ""));
+    for (;;) {
+        const start = i;
+        let opt = "";
+
+        if (mnt[i] === '"') {
+            i++; // the opening quote
+            for (;;) {
+                if (i >= mnt.length) {
+                    throw new Error(`workspaceMount: unterminated quote in '${mnt}'`);
+                }
+                if (mnt[i] !== '"') {
+                    opt += mnt[i];
+                    i += 1;
+                }
+                else if (mnt[i + 1] === '"') {
+                    opt += '"'; // "" -> "
+                    i += 2;
+                }
+                else {
+                    i += 1; // the closing quote
+                    break;
+                }
+            }
+
+            if (i < mnt.length && mnt[i] !== ",") {
+                throw new Error(`workspaceMount: unexpected character after a closing quote in '${mnt}'`);
             }
         }
-        return tgt;
-    })();
+        else {
+            const end = mnt.indexOf(",", i) === -1 ? mnt.length : mnt.indexOf(",", i);
+            opt = mnt.slice(i, end);
+            if (opt.includes('"')) {
+                throw new Error(`workspaceMount: quote the whole option, e.g. '"source=/a,b"', not just its value: '${mnt}'`);
+            }
+            i = end;
+        }
+        opts.push(opt);
 
-    return targets;
+        if (i >= mnt.length) { return opts; }
+        i++; // the ","
+
+        // every pass moves i forward, so this always should terminates.
+        // but I am good at adding bugs, so lets hope this catches it
+        if (i <= start) { throw new Error("splitMountOpts: no progress"); }
+    }
+}
+
+/**
+ * One `--mount` option, quoted the way {@link splitMountOpts}, docker, and podman parse it
+ *   * if the value has a `,` or `"`, the whole option is quoted and `"` is escaped with another literal
+ *   `"` (so a `"` becomes `""`).
+ * * e.g., a dir with name `/a,"b"` source, `safeMount("source", '/a,"b"')` = `"source=/a,""b"""`
+ */
+export function safeMount(key: string, value: string): string {
+    const opt = `${key}=${value}`;
+    return /[",]/.test(opt) ? `"${opt.replaceAll('"', '""')}"` : opt;
+}
+
+/**
+ * Values of `--mount` options whose key is one of `keys`. Keys are case-insensitive, as in docker
+ * (podman only accepts lowercase, it reports that itself). Values may contain `=`
+ */
+function mountOptValues(mnt: string, keys: string[]): string[] {
+    return splitMountOpts(mnt).flatMap((opt) => {
+        const eq = opt.indexOf("=");
+        if (eq === -1) { return []; }
+        return keys.includes(opt.slice(0, eq).toLowerCase()) ? [opt.slice(eq + 1)] : [];
+    });
+}
+
+// `--mount` key aliases accepted by docker and podman
+export function extractMountTarget(mnt: string) {
+    // "dest": podman only. https://github.com/containers/podman/blob/fb80e70998d721ce6f52ed150e0afc2b3d042776/pkg/specgenutil/volumes.go#L462
+    return mountOptValues(mnt, ["target", "destination", "dst", "dest"]);
 }
 
 function extractMountSource(mnt: string) {
-    const matches = mnt.split(",");
-
-    const targets: string[] = (() => {
-        const tgt: string[] = [];
-        for (const match of matches) {
-            if (match.startsWith("source=")) {
-                tgt.push(match.replace("source=", ""));
-            }
-        }
-        return tgt;
-    })();
-
-    return targets;
+    return mountOptValues(mnt, ["source", "src"]);
 }
 
 export function extractWorkspaceMountSource(mnt: string): string | undefined {
     // without bind specified, it's a volume
-    if (!mnt.split(",").includes("type=bind")) { return undefined; }
+    if (!mountOptValues(mnt, ["type"]).some(t => t.toLowerCase() === "bind")) { return undefined; }
     else {
         const ret = extractMountSource(mnt);
         if (ret.length > 1) {
