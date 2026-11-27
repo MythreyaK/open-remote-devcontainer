@@ -203,7 +203,7 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
             ...this.cfg.build.options,
             this.getResolvedBuildcontextDir(),
         ].filter(Boolean)
-            .map(e => interpolateLocal(e, this.workspaceFolder, this.getContainerWorkspaceFolder(), this.localEnv));
+            .map(e => this._interpol(e));
     }
 
     public getStage2BuildCmd(hostUserInfo: HostUserInfo, imgUser: string | undefined, { noCache = false }: { noCache?: boolean } = {}): string[] {
@@ -245,7 +245,7 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
             "-c",
             'trap "echo Got signal, exiting...; exit 0" SIGINT SIGTERM; while sleep 600 & wait $! ; do : ; done',
         ].filter(Boolean)
-            .map(e => interpolateLocal(e, this.workspaceFolder, this.getContainerWorkspaceFolder(), this.localEnv));
+            .map(e => this._interpol(e));
     }
 
     private addUserNsOpts(isPodman: boolean, remoteUser?: string) {
@@ -327,13 +327,13 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
 
     public getResolvedBuildcontextDir(this: ContainerConfig<schema.DockerfileDevcontainer>): string {
         const cfgDir = path.dirname(this.cfgPath);
-        const ret = interpolateLocal(this.cfg.build.context, this.workspaceFolder, this.getContainerWorkspaceFolder(), this.localEnv);
+        const ret = this._interpol(this.cfg.build.context);
         return path.resolve(cfgDir, ret);
     }
 
     public getResolvedDockerfilePath(this: ContainerConfig<schema.DockerfileDevcontainer>): string {
         const cfgDir = path.dirname(this.cfgPath);
-        const ret = interpolateLocal(this.cfg.build.dockerfile, this.workspaceFolder, this.getContainerWorkspaceFolder(), this.localEnv);
+        const ret = this._interpol(this.cfg.build.dockerfile);
         return path.resolve(cfgDir, ret);
     }
 
@@ -448,6 +448,11 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
         else { return ["--mount", mount]; }
     }
 
+    // 🚓 wee-woo-wee-woo
+    private _interpol(val: string) {
+        return interpolateLocal(val, this.workspaceFolder, this.getContainerWorkspaceFolder(), this.localEnv);
+    }
+
     private addMounts(): string[] {
         const ret: string[] = [];
 
@@ -546,7 +551,7 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
     public getResolvedContainerEnv(): Record<string, string> {
         const ret: Record<string, string> = {};
         for (const [k, v] of Object.entries(this.cfg.containerEnv ?? {})) {
-            ret[k] = interpolateLocal(v, this.workspaceFolder, this.getContainerWorkspaceFolder(), this.localEnv);
+            ret[k] = this._interpol(v);
         }
         return ret;
     }
