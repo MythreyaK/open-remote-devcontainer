@@ -549,7 +549,7 @@ function getPaths(config: ServerLaunchConfig) {
 
 function tryUnlinkSync(path: string) {
     try { unlinkSync(path); }
-    catch (_: unknown) { void (_); }
+    catch { }
 }
 
 function tryKill(pid: number, sig: number | NodeJS.Signals) {
@@ -557,8 +557,7 @@ function tryKill(pid: number, sig: number | NodeJS.Signals) {
         kill(pid, sig);
         return true;
     }
-    catch (_: unknown) {
-        void (_);
+    catch {
         return false;
     }
 };
