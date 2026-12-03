@@ -181,7 +181,8 @@ describe.skipIf(SETTINGS.dockerPath !== "podman")("podman: --userns=keep-id", ()
         const container = await lf.ContainerState.create(localWsf, cc, SETTINGS);
         containers.push(container);
 
-        const wsDir = container.getConfig().getRemoteMountDir();
+        const wsDir = container.getConfig().getWorkspaceMountTarget();
+        if (!wsDir) { throw new Error("Expected default mount to be present"); }
 
         const read = await container.engineExec(["ls", wsDir]);
         expect(read.exit).eq(0);
@@ -213,7 +214,8 @@ describe.skipIf(SETTINGS.dockerPath !== "podman")("podman: --userns=keep-id", ()
         const container = await lf.ContainerState.create(localWsf, cc, SETTINGS);
         containers.push(container);
 
-        const wsDir = container.getConfig().getRemoteMountDir();
+        const wsDir = container.getConfig().getWorkspaceMountTarget();
+        if (!wsDir) { throw new Error("Expected default mount to be present"); }
 
         const read = await container.engineExec(["ls", wsDir]);
         expect(read.exit).eq(0);

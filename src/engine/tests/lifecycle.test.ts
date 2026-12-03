@@ -1,11 +1,16 @@
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { describe, expect, test } from "vitest";
 
 import * as schema from "../../parser/schema";
-import { ContainerConfig } from "../container";
+import { ContainerConfig, ContainerLabelNames } from "../container";
 import { getWorkspaceId } from "../../extension/workspace";
 
+import { generateEnvfile, getProcInjectedEnv } from "../lifecycle";
 import { sanityCheck, withDefaults } from "./common";
+import { mergePaths } from "../mergePaths";
+import { CONTAINER_CONFIG_VERSION, SERVER_DIR } from "../../common/constants";
+
 import { initMocks } from "../../tests/common";
 
 initMocks();
@@ -63,14 +68,32 @@ describe("lifecycle: image", () => {
         const createArgs = cc.getRunCreateCmd(imgCfg.image, "foobar").join(" ");
         expect(createArgs)
             .includes("run -d ")
-            .includes("-u foo ")
-            .includes("-p 100 -p 123:456 -p 5040:5012 ")
-            .includes(`-v ${localWsf}:${localEnv.HOME}/projects/${localWsfBase} `)
-            .includes("--mount source=/tmp/dir/sub-folder,target=/workspace/dir,type=bind,consistency=cached ")
-            .includes("--env MY_ENV1=MY_VAL1=/foo/bar --env HOME=/foo/bar ")
-            .includes("--device /dev/kfd --pid host ")
-            .includes("--cap-add CAP_BPF --cap-add CAP_CHOWN ")
-            .includes("--security-opt seccomp=unconfined --security-opt no-new-privileges=true ");
+            .includes(" -u foo ")
+            .includes(" -p 100 -p 123:456 -p 5040:5012 ")
+            .includes(` --mount type=bind,source=${localWsf},target=${localEnv.HOME}/projects/${localWsfBase} `)
+            .includes(" --mount type=bind,source=/a,target=/b ")
+            .includes(" --mount source=/c,target=/d,type=bind ")
+            .includes(" --mount source=/tmp/dir/sub-folder,target=/workspace/dir,type=bind,consistency=cached ")
+            .includes(" --env MY_ENV1=MY_VAL1=/foo/bar --env HOME=/foo/bar ")
+            .includes(" --device /dev/kfd --pid host ")
+            .includes(" --cap-add CAP_BPF --cap-add CAP_CHOWN ")
+            .includes(" --security-opt seccomp=unconfined --security-opt no-new-privileges=true ");
+    });
+
+    test("create cmd: all mounts, in order, nothing extra", () => {
+        // 3 from `mounts` (2 objects, 1 string), then workspaceMount
+        const cc = ContainerConfig.create(localWsf, cfgPath, imgCfg, localEnv);
+        const args = cc.getRunCreateCmd(imgCfg.image, "foobar");
+        const mounts = args.flatMap((a, i) => (
+            (a === "--mount" || a === "-v") ? [`${a} ${args[i + 1]}`] : []
+        ));
+
+        expect(mounts).toStrictEqual([
+            `--mount type=bind,source=${localWsf},target=${localEnv.HOME}/projects/${localWsfBase}`,
+            "--mount type=bind,source=/a,target=/b",
+            "--mount source=/c,target=/d,type=bind",
+            "--mount source=/tmp/dir/sub-folder,target=/workspace/dir,type=bind,consistency=cached",
+        ]);
     });
 
     test("create cmd: single (non-array) appPort", () => {
@@ -91,13 +114,21 @@ describe("lifecycle: image", () => {
         expect(args).includes("--init");
     });
 
-    test("run cmd: string mounts use '--mount' flag", () => {
+    test("run cmd: all object mounts use '--mount' by default", () => {
         const cc = ContainerConfig.create(localWsf, cfgPath, imgCfg, localEnv);
         const runArgs = cc.getRunCreateCmd(imgCfg.image, "foobar").join(" ");
         expect(runArgs)
             .includes("run ")
-            .includes(" --mount source=/c,target=/d,type=bind ")
-            .includes(" -v /a:/b ");
+            .includes(` --mount type=bind,source=${localWsf},target=${localEnv.HOME}/projects/${localWsfBase} `)
+            .includes(" --mount type=bind,source=/a,target=/b ");
+    });
+
+    test("run cmd: string mounts passed as-is", () => {
+        const cc = ContainerConfig.create(localWsf, cfgPath, imgCfg, localEnv);
+        const runArgs = cc.getRunCreateCmd(imgCfg.image, "foobar").join(" ");
+        expect(runArgs)
+            .includes("run ")
+            .includes(" --mount source=/c,target=/d,type=bind ");
     });
 });
 
@@ -263,8 +294,10 @@ describe("lifecycle: dockerfile", () => {
             });
 
             const cc = ContainerConfig.create(localWsf, cfgPath, newCfg, localEnv);
-            const execCmd = cc.getExecArgs(cc.getConfigId(), {}).join(" ");
-            expect(execCmd).includes(`${cc.getConfigId()} env -u Local2Env -u LOCALENV5`);
+            // unsets moved from `exec <cid> env -u ...` into the env file wrapper
+            // unset has its own tests now, with the new wrapper
+            expect(cc.getUnsetRemoteEnvs()).toStrictEqual(["Local2Env", "LOCALENV5"]);
+            expect(cc.getExecArgs(cc.getConfigId(), {}).join(" ")).not.includes("env -u");
         });
     });
 });
@@ -273,19 +306,23 @@ describe("lifecycle", () => {
     const localWsf = "/tmp/dir";
     const cfgPath = "/tmp/dir/.devcontainer/devcontainer.json";
 
-    test("getRunCreateCmd includes configId and workspaceId labels", () => {
+    const labelsFromArgs = (args: string[]) =>
+        args.flatMap((v, i) => (v === "--label" ? [args[i + 1]] : [])).sort();
+
+    test("getRunCreateCmd includes all labels", () => {
         const cfg = withDefaults({ image: "ubuntu" });
         const cc = ContainerConfig.create(localWsf, cfgPath, cfg, {});
         const args = cc.getRunCreateCmd("ubuntu", "test-container");
 
-        const labelIndices = args.reduce<number[]>((acc, v, i) => v === "--label" ? [...acc, i + 1] : acc, []);
-        expect(labelIndices.length).toBe(2);
-
-        expect(args[labelIndices[0]]).includes(`configId=${cc.getConfigId()}`);
-        expect(args[labelIndices[1]]).includes(`workspaceId=${getWorkspaceId(localWsf)}`);
+        const labelArgs = labelsFromArgs(args);
+        expect(labelArgs).toEqual([
+            `${ContainerLabelNames.ConfigId}=${cc.getConfigId()}`,
+            `${ContainerLabelNames.ConfigVersion}=${CONTAINER_CONFIG_VERSION.version}`,
+            `${ContainerLabelNames.WorkspaceId}=${getWorkspaceId(localWsf)}`,
+        ].sort());
     });
 
-    test("getStage2BuildCmd includes configId and workspaceId labels", () => {
+    test("getStage2BuildCmd includes all labels", () => {
         const cfgPath = path.join(localWsf, ".devcontainer.json");
         const cfg = withDefaults({
             build: { dockerfile: "Dockerfile" },
@@ -293,11 +330,12 @@ describe("lifecycle", () => {
         const cc = ContainerConfig.create(localWsf, cfgPath, cfg, {});
         const args = cc.getStage2BuildCmd(hostUserInfo, "root");
 
-        const labelIndices = args.reduce<number[]>((acc, v, i) => v === "--label" ? [...acc, i + 1] : acc, []);
-        expect(labelIndices.length).toBe(2);
-
-        expect(args[labelIndices[0]]).includes(`configId=${cc.getConfigId()}`);
-        expect(args[labelIndices[1]]).includes(`workspaceId=${getWorkspaceId(localWsf)}`);
+        const labelArgs = labelsFromArgs(args);
+        expect(labelArgs).toEqual([
+            `${ContainerLabelNames.ConfigId}=${cc.getConfigId()}`,
+            `${ContainerLabelNames.ConfigVersion}=${CONTAINER_CONFIG_VERSION.version}`,
+            `${ContainerLabelNames.WorkspaceId}=${getWorkspaceId(localWsf)}`,
+        ].sort());
     });
 
     test("getStage2BuildCmd uses stage1 image as BASE_IMAGE for dockerfile configs", () => {
@@ -340,37 +378,39 @@ describe("exec args", () => {
     const localWsf = "/tmp/dir";
     const cfgPath = "/tmp/dir/.devcontainer/devcontainer.json";
 
-    test("withRemoteEnv=true injects --env and env -u", () => {
+    const envWrapper = `sh -c exec sh "\${HOME}/${SERVER_DIR}/.env.sh" "$@" sh`;
+
+    test("withRemoteEnv=true uses env wrapper script (no values in args)", () => {
         const cfg = withDefaults({
             image: "ubuntu",
             remoteEnv: { EDITOR: "vim", UNSET_ME: null, KEEP: "yes" },
             remoteUser: "dev",
         });
         const cc = ContainerConfig.create(localWsf, cfgPath, cfg, {});
-        const args = cc.getExecArgs("cid123", { PATH: "/usr/bin" }).join(" ");
+        const args = cc.getExecArgs("cid123", { PATH: "/usr/bin" });
 
-        expect(args)
-            .includes("--env EDITOR=vim")
-            .includes("--env KEEP=yes")
-            .includes("env -u UNSET_ME")
+        expect(args.join(" "))
+            .includes(`cid123 ${envWrapper}`)
             .includes("-u dev");
 
-        expect(args).not.includes("UNSET_ME=");
+        // the wrapper must be last, so the command lands in "$@"
+        expect(args.at(-1)).eq("sh");
+
+        expect(args.join(" ")).not.includes("vim");
+        expect(args.join(" ")).not.includes("--env");
+        expect(args.join(" ")).not.includes("env -u");
     });
 
-    test("partial opts still includes defaults", () => {
-        const cfg = withDefaults({
-            image: "ubuntu",
-            remoteEnv: { SSH_AUTH_SOCK: "/tmp/ssh.sock", UNSET_ME: null },
-            remoteUser: "dev",
-        });
+    test("partial opts keep the other defaults (withRemoteEnv stays on)", () => {
+        // this is the regression test for the destructuring / losing defaults bug
+        const cfg = withDefaults({ image: "ubuntu", remoteUser: "dev" });
         const cc = ContainerConfig.create(localWsf, cfgPath, cfg, {});
-        const args = cc.getExecArgs("cid123", {}, { interactive: true }).join(" ");
+        const args = cc.getExecArgs("cid123", {}, { interactive: true });
 
-        expect(args)
-            .includes("--env SSH_AUTH_SOCK=/tmp/ssh.sock")
-            .includes("env -u UNSET_ME")
-            .includes("-i");
+        // docker flags go before the container id, the env wrapper after it
+        const cidInx = args.indexOf("cid123");
+        expect(args.slice(0, cidInx)).contains("-i");
+        expect(args.slice(cidInx + 1).join(" ")).eq(envWrapper);
     });
 
     test("withRemoteEnv=false skips all remoteEnv injection", () => {
@@ -388,6 +428,7 @@ describe("exec args", () => {
 
         expect(args).not.includes("--env");
         expect(args).not.includes("env -u");
+        expect(args).not.includes(".env.sh");
     });
 
     test("unset null remoteEnv envs from devcontainer.json", () => {
@@ -522,5 +563,100 @@ describe("normalizeLifecycleCmd", () => {
             c: [],
         });
         expect(result).toStrictEqual({});
+    });
+});
+
+describe("env file wrapper", () => {
+    // run the generated wrapper with host sh, like `docker exec <cid> sh <file> <cmd...>`
+    // this just runs the same script text without a file where $0 is sh and "$@" is cmd,
+    // for "simplicity" (we don't wanna create tmpfiles, but yea the cmd/args looks gnarly)
+    function runWrapper(script: string, cmd: string[], env: NodeJS.ProcessEnv = {}) {
+        return spawnSync("sh", ["-c", script, "sh", ...cmd], { env: { PATH: process.env.PATH, ...env }, encoding: "utf-8" });
+    }
+
+    test("exports, unsets, then execs the command", () => {
+        const script = generateEnvfile({ EDITOR: "vim" }, ["UNSET_ME"]);
+        const lines = script.split("\n");
+
+        expect(lines).contains("export EDITOR='vim'");
+        expect(lines).contains("unset UNSET_ME");
+        expect(lines.at(-2)).eq("exec \"$@\"");
+        expect(script.endsWith("\n")).toBe(true);
+    });
+
+    test("values round-trip through sh", () => {
+        // should hanle quotes, newlines, $, backslashes correctly
+        const values = {
+            QUOTE: "it's",
+            MULTI: "line one\nline two",
+            DOLLAR: "$HOME ${PATH} $(echo no) `echo no`",
+            BACKSLASH: "a\\b\\nc",
+            EMPTY: "",
+        };
+        const res = runWrapper(generateEnvfile(values, []), ["env", "-0"]);
+        expect(res.status).eq(0);
+
+        const env = Object.fromEntries(res.stdout.split("\0").filter(Boolean).map((l) => {
+            const i = l.indexOf("=");
+            return [l.slice(0, i), l.slice(i + 1)];
+        }));
+        for (const [k, v] of Object.entries(values)) {
+            expect(env[k]).eq(v);
+        }
+    });
+
+    test("unset removes inherited envs", () => {
+        const res = runWrapper(generateEnvfile({}, ["UNSET_ME"]), ["sh", "-c", "echo \"${UNSET_ME-unset}\""], { UNSET_ME: "x" });
+        expect(res.stdout.trim()).eq("unset");
+    });
+
+    test("exit code and args pass through exec", () => {
+        const res = runWrapper(generateEnvfile({}, []), ["sh", "-c", "echo \"$1\"; exit 7", "sh", "a b"]);
+        expect(res.stdout.trim()).eq("a b");
+        expect(res.status).eq(7);
+    });
+});
+
+describe("probed env for processes", () => {
+    // mergePaths is a verbatim copy of devcontainers/cli, so just sanity-check its integration
+
+    test("mergePaths: login PATH kept, dropped container entries after their preceding shared entry", () => {
+        expect(mergePaths("/home/u/bin:/usr/bin:/bin", "/usr/local/go/bin:/usr/bin:/bin", false))
+            .eq("/usr/local/go/bin:/home/u/bin:/usr/bin:/bin");
+
+        expect(mergePaths("/a:/c", "/a:/b:/c", false)).eq("/a:/b:/c");
+
+        // nothing dropped and no duplicates
+        expect(mergePaths("/x:/usr/bin", "/usr/bin", false)).eq("/x:/usr/bin");
+    });
+
+    test("mergePaths: dropped sbin dirs only re-added for root", () => {
+        const shell = "/home/u/bin:/usr/bin:/bin";
+        const container = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+        expect(mergePaths(shell, container, false)).eq("/usr/local/bin:/home/u/bin:/usr/bin:/bin");
+        expect(mergePaths(shell, container, true))
+            .eq("/usr/local/sbin:/usr/local/bin:/usr/sbin:/home/u/bin:/usr/bin:/sbin:/bin");
+    });
+
+    test("getProcInjectedEnv: drops PWD, merges PATH, drops invalid env keys", () => {
+        const filtered = getProcInjectedEnv({
+            "PWD": "/root",
+            "BASH_FUNC_foo%%": "() { :; }",
+            "SHELLOPTS": "braceexpand",
+            "HOME": "/root",
+            "XDG_CONFIG_HOME": "/root/.xdg",
+            "PATH": "/root/bin:/usr/bin",
+        }, "/usr/local/go/bin:/usr/bin", true);
+
+        expect(filtered).toStrictEqual({
+            HOME: "/root",
+            XDG_CONFIG_HOME: "/root/.xdg",
+            PATH: "/usr/local/go/bin:/root/bin:/usr/bin",
+        });
+    });
+
+    test("getProcInjectedEnv: no merge without a container PATH or with an empty login PATH", () => {
+        expect(getProcInjectedEnv({ PATH: "/a:/b" }, undefined, false)).toStrictEqual({ PATH: "/a:/b" });
+        expect(getProcInjectedEnv({ PATH: "" }, "/usr/bin", false)).toStrictEqual({ PATH: "" });
     });
 });

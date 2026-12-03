@@ -90,7 +90,7 @@ export class DevContainerResolver implements vscode.RemoteAuthorityResolver, vsc
 
     constructor(context: vscode.ExtensionContext) {
         this.extensionCtx = context;
-        void this.extensionCtx; // TODO
+        // this.extensionCtx; // TODO
     }
 
     async resolve(_authority: string, context: vscode.RemoteAuthorityResolverContext): Promise<vscode.ResolverResult> {
