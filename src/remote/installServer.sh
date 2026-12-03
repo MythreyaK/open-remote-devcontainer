@@ -19,6 +19,7 @@ CODIUM_SHUTDOWN_ACTION='CODIUM_INJECT_SHUTDOWN_ACTION'
 
 # Derived
 CODIUM_SERVER_INSTALL_DIR="${CODIUM_SERVER_ROOT_DIR}/bin/${CODIUM_SERVER_COMMIT}"
+CODIUM_SERVER_INSTALL_OK_PATH="${CODIUM_SERVER_INSTALL_DIR}/.ok"
 
 # Platform info
 CODIUM_ARCH=""
@@ -163,13 +164,16 @@ function download_and_install_server() {
         kill_server_and_remove_all
     fi
 
-    # test if server already exists
-    if [[ -r "${CODIUM_SERVER_INSTALL_DIR}" && -r "${CODIUM_SERVER_INSTALL_DIR}/bin/codium-server" ]]; then
+    # Test if server already exists. This marker is written only after a verified extract, so a
+    # partial install (tar failed, disk full, or the container stopped mid-extract) is not
+    # mistaken for a complete one
+    if [[ -r "${CODIUM_SERVER_INSTALL_OK_PATH}" ]]; then
         echo "INSTALL_SCRIPT_INFO: Version vscodium-reh-linux-${CODIUM_ARCH}-${CODIUM_SERVER_VERSION} commit ${CODIUM_SERVER_COMMIT} already installed, skipping download"
         return 0;
     else
-        echo "INSTALL_SCRIPT_INFO: Cleaning up old *.token, *.pid, *.log files if present"
+        echo "INSTALL_SCRIPT_INFO: Cleaning up old *.token, *.pid, *.log files and partial installs if present"
         rm -f "${CODIUM_SERVER_ROOT_DIR}/${CODIUM_SERVER_COMMIT}."*
+        rm -rf "${CODIUM_SERVER_INSTALL_DIR}"
     fi
 
     download_server
@@ -193,6 +197,9 @@ function download_and_install_server() {
 
     rm -f /tmp/codium.tar.gz || true
     ln -sf "${CODIUM_SERVER_INSTALL_DIR}/bin/remote-cli/codium" "${CODIUM_SERVER_INSTALL_DIR}/bin/remote-cli/code"
+
+    # marks the install as complete. check this before skipping the download
+    touch "${CODIUM_SERVER_INSTALL_OK_PATH}"
 }
 
 function start_codium_server() {
