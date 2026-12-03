@@ -3,7 +3,7 @@ import path from "node:path";
 
 import * as jc from "jsonc-parser";
 
-import { Settings } from "./settings";
+import { getLocalSettings, Settings } from "./settings";
 import { getExecCtx } from "./ctx/ctx";
 import { getLogSink } from "../extension/log";
 import { InternalError } from "../extension/error";
@@ -22,7 +22,7 @@ import { findSSHServerInstallPath, SSHDestination } from "../extension/ssh";
  * TODO: Windows support, and merge local settings
  *       merged = { ...local, ...machine, ...user }?
  *
- * @returns `Settings` on the remote machine
+ * @returns the remote machine's settings, or the user settings if there's no readable machine file
  */
 export async function getRemoteserverConfiguration(): Promise<Partial<Settings>> {
     getLogSink().info(`Fetching remote settings '${vscode.env.remoteAuthority}'`);
@@ -81,11 +81,17 @@ export async function getRemoteserverConfiguration(): Promise<Partial<Settings>>
 
     getLogSink().info(`getRemoteserverConfiguration: remote.SSH.serverInstallPath[${hostname}]: ${logmsg}`);
 
+    // TODO:
+    // For now, aame as main v0.7.5:
+    // * a readable remote-machine settings file is used as-is. keys it doesn't set get the defaults, not
+    //   the user's values
+    // * no machine file (the usual case) = use the user settings
+    // TODO: settings merge (merge user, machine settings, per-project settings), array form dockerPath
     try {
         return await readConfig(remoteInstallPath ?? DEFAULT_DIR);
     }
     catch (e: unknown) {
-        getLogSink().error(`getRemoteserverConfiguration: returning '{}', reading remote config failed ${fmtErr(e)}`);
-        return {};
+        getLogSink().info(`getRemoteserverConfiguration: using user settings, reading remote machine settings failed ${fmtErr(e)}`);
+        return getLocalSettings();
     }
 }
