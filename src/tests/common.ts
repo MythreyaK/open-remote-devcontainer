@@ -9,7 +9,7 @@ import { run } from "../common/cmd";
 import { _initLog } from "../extension/log";
 import { findDevcontainerJson } from "../extension/workspace";
 import { parseDevcontainer } from "../parser/parser";
-import { ContainerConfig } from "../engine/container";
+import { ContainerConfig, ContainerEngine, detectEngine } from "../engine/container";
 import { Config } from "../parser/schema";
 import { Settings } from "../common/settings";
 import * as utils from "../common/utils";
@@ -42,6 +42,14 @@ export function getEngine() {
     if (!cached) { cached = runCheck(); }
 
     return cached;
+}
+
+// TODO: getengine gettestengine getgrandpasengine
+export function getTestEngine(): ContainerEngine {
+    // can't throw here for ContainerEngine.none, since it's used in
+    // describe blocks. There's a sanity check instead, in engineDetect.test.ts
+    const engine = getEngine();
+    return engine ? detectEngine(engine) : ContainerEngine.none;
 }
 
 export const jsonFormat = ["--format", "{{json .}}"];

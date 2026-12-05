@@ -6,7 +6,7 @@ import { ConfigError } from "../../../extension/error";
 import { ContainerConfig, ContainerEngine } from "../../../engine/container";
 import { withDefaults } from "../../../engine/tests/common";
 
-import { initMocks, getMockSettings, getTestTimeout } from "../../common";
+import { initMocks, getMockSettings, getTestEngine, getTestTimeout } from "../../common";
 import { weirdWsfs, wsfMounts } from "../../mountCases";
 
 const SETTINGS = getMockSettings();
@@ -16,7 +16,7 @@ initMocks();
 // those are the unit tests, this is the same but with an engine
 describe.skipIf(!SETTINGS.dockerPath)("integration: mounts", () => {
     const engineCmd = SETTINGS.dockerPath;
-    const engine = path.parse(engineCmd).name === "podman" ? ContainerEngine.podman : ContainerEngine.docker;
+    const engine = getTestEngine();
     const wsfsDir = path.join(__dirname, "wsfs");
     const image = "ubuntu:24.04";
     const namedVolume = "ord-mounts-fixture-vol";

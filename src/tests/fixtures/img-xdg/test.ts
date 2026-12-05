@@ -5,7 +5,7 @@ import { BuildOpts, ContainerState } from "../../../engine/lifecycle";
 import { ContainerConfig } from "../../../engine/container";
 import { parseEnv } from "../../../common/utils";
 
-import { initMocks, setupFixture, getMockSettings, getTestTimeout } from "../../common";
+import { initMocks, setupFixture, getMockSettings, getTestTimeout, getTestEngine } from "../../common";
 
 const SETTINGS = getMockSettings();
 initMocks();
@@ -38,7 +38,7 @@ describe.skipIf(!SETTINGS.dockerPath)("integration: lifecycle: img-xdg", async (
     };
 
     test("create container", async () => {
-        cc = ContainerConfig.create(localWsf, devcPath, config, localEnv);
+        cc = ContainerConfig.create(localWsf, devcPath, config, localEnv, { engine: getTestEngine() });
         container = await ContainerState.create(localWsf, cc, SETTINGS);
         remoteHome = container.getRemoteHomeDir();
         expect(remoteHome.length).greaterThan(1);
@@ -120,7 +120,7 @@ describe.skipIf(!SETTINGS.dockerPath)("integration: lifecycle: img-xdg", async (
             },
         };
 
-        cc = ContainerConfig.create(localWsf, devcPath, withPATH, localEnv);
+        cc = ContainerConfig.create(localWsf, devcPath, withPATH, localEnv, { engine: getTestEngine() });
         container = await ContainerState.create(localWsf, cc, SETTINGS);
 
         // ~/.profile resets PATH to ~/.xdg-bin:/usr/bin:/bin, dropping /usr/local/bin
@@ -131,7 +131,7 @@ describe.skipIf(!SETTINGS.dockerPath)("integration: lifecycle: img-xdg", async (
     test("rebuild: no ${containerEnv:} in remoteEnv: env is still re-probed after lifecycle cmds", async () => {
         // with a ${containerEnv:} ref in remoteEnv, the env file rewrite needs the re-probe anyway.
         // Without one, the re-probe is still needed for HOME / XDG_CONFIG_HOME (gitconfig)
-        cc = ContainerConfig.create(localWsf, devcPath, { ...config, remoteEnv: undefined }, localEnv);
+        cc = ContainerConfig.create(localWsf, devcPath, { ...config, remoteEnv: undefined }, localEnv, { engine: getTestEngine() });
         container = await ContainerState.create(localWsf, cc, SETTINGS, BuildOpts.Rebuild);
 
         expect(await container.copyGitConfig({})).toBe(true);

@@ -13,7 +13,7 @@ import { NotificationLevel, showNotification } from "../extension/workspace";
 import { EngineError, InstallError, InternalError } from "../extension/error";
 import { parseEnv, getHostUserInfo, getProductJson, getEngineCmd, fmtErr } from "../common/utils";
 import { DEVCONTAINER_SERVER_LISTEN_PORT, CAT_PIPE_STDIN_WORKAROUND, SERVER_DIR } from "../common/constants";
-import { ContainerConfig, ContainerEngine, ContainerLabelNames, ContainerLabels, LifecycleCmd } from "./container";
+import { ContainerConfig, ContainerLabelNames, ContainerLabels, LifecycleCmd } from "./container";
 import { mergePaths } from "./mergePaths";
 
 import * as utils from "../common/utils";
@@ -370,7 +370,7 @@ export class ContainerState {
         }
 
         const imageUser = (() => {
-            const parsed = fixDockerImageInspect(this.cc.engine, imgUser.stdout.trim());
+            const parsed = normalizeImageInspect(imgUser.stdout.trim());
             if (!parsed.User) { return undefined; }
             else { return parsed.User; }
         })();
@@ -520,7 +520,7 @@ export class ContainerState {
             return undefined;
         }
         else {
-            return fixDockerImageInspect(this.cc.engine, res.stdout.trim());
+            return normalizeImageInspect(res.stdout.trim());
         }
     }
 
@@ -943,18 +943,25 @@ function getInstallError(res: { exit: number | string, stdout: string, stderr: s
     return server.formatInstallError(res);
 }
 
-function fixDockerImageInspect(engine: ContainerEngine, json: string): ImageInspectResult {
+/**
+ * docker and podman have slightly different schemas, so normalize it
+ * into podman's version
+ * @param json from <engine> inspect
+ * @returns ImageInspectResult which is a subset of podman's form
+ */
+function normalizeImageInspect(json: string): ImageInspectResult {
     interface DockerImageInspectResult {
         Config: {
             User: string,
         },
     }
 
+    // podman has the image user at the top level and in Config.User
+    // docker only in Config.User, last checked verified podman 5.8.9 and docker 29.9.3
     const data = JSON.parse(json.trim()) as unknown;
     const parsed = data as ImageInspectResult;
-    if (engine === ContainerEngine.docker) {
-        parsed.User = (data as DockerImageInspectResult).Config.User;
-    }
+
+    parsed.User = parsed.User || (data as Partial<DockerImageInspectResult>).Config?.User;
     return parsed;
 }
 

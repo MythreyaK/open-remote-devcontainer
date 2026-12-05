@@ -14,7 +14,7 @@ import { getWorkspaceId } from "../../../extension/workspace";
 import { ContainerConfig } from "../../../engine/container";
 import { consume, parseEnv } from "../../../common/utils";
 
-import { initMocks, setupFixture, jsonFormat, getMockSettings, TEST_CODIUM_INFO, getTestTimeout } from "../../common";
+import { initMocks, setupFixture, jsonFormat, getMockSettings, TEST_CODIUM_INFO, getTestTimeout, getTestEngine } from "../../common";
 
 const SETTINGS = getMockSettings();
 initMocks();
@@ -60,7 +60,7 @@ describe.skipIf(!SETTINGS.dockerPath)("integration: lifecycle: img-basic", async
 
     test("create container", async () => {
         // TODO: use auto-detection
-        cc = ContainerConfig.create(localWsf, devcPath, config, localEnv);
+        cc = ContainerConfig.create(localWsf, devcPath, config, localEnv, { engine: getTestEngine() });
 
         container = await lfcl.ContainerState.create(localWsf, cc, SETTINGS);
     }, getTestTimeout(60));

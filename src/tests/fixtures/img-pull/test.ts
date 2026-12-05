@@ -8,7 +8,7 @@ import { getProductJson } from "../../../common/utils";
 import { SERVER_DIR } from "../../../common/constants";
 import * as schema from "../../../parser/schema";
 
-import { initMocks, setupFixture, jsonFormat, getMockSettings, getTestTimeout } from "../../common";
+import { initMocks, setupFixture, jsonFormat, getMockSettings, getTestTimeout, getTestEngine } from "../../common";
 
 const SETTINGS = getMockSettings();
 initMocks();
@@ -50,7 +50,7 @@ describe.skipIf(!SETTINGS.dockerPath)("integration: lifecycle: img-pull", async 
         expect(inspectResult.exit).not.eq(0);
         expect(inspectResult.stdout.trim()).toBe("");
 
-        cc = ContainerConfig.create(localWsf, devcPath, config, localEnv);
+        cc = ContainerConfig.create(localWsf, devcPath, config, localEnv, { engine: getTestEngine() });
         container = await ContainerState.create(localWsf, cc, SETTINGS);
         const cId = await container.getContainerId();
 

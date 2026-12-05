@@ -78,6 +78,18 @@ export enum ContainerEngine {
     docker = "docker",
 };
 
+/**
+ * Engine flavor from the `dockerPath` setting's executable name. `podman` or `docker` for
+ * now. Anything else (wrappers etc) is `none` which falls back to docker's rules usually.
+ * TODO: ask the engine who it claims to be with `--version` instead of relying on the name
+ */
+export function detectEngine(dockerPath: string): ContainerEngine {
+    const e = path.parse(dockerPath).name;
+    if (e === "podman") { return ContainerEngine.podman; }
+    if (e === "docker") { return ContainerEngine.docker; }
+    return ContainerEngine.none;
+}
+
 export const ContainerLabelNames = {
     ConfigId: `${EXTENSION_ID}.configId`,
     ConfigVersion: `${EXTENSION_ID}.configVersion`,
