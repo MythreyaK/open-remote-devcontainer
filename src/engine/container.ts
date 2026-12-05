@@ -4,7 +4,7 @@ import * as crypto from "node:crypto";
 import * as schema from "../parser/schema";
 import { ConfigError, InternalError } from "../extension/error";
 import { HostUserInfo } from "../common/utils";
-import { CONTAINER_CONFIG_VERSION, EXTENSION_ID, SERVER_DIR } from "../common/constants";
+import { CONTAINER_CONFIG_VERSION, CONTAINER_NAME_PREFIX, EXTENSION_ID, SERVER_DIR } from "../common/constants";
 import { getWorkspaceId } from "../extension/workspace";
 
 const USERNS_CONFLICT_FLAGS = ["--userns", "--uidmap", "--gidmap"];
@@ -698,7 +698,7 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
     }
 
     public static getNameId(wsf: string): string {
-        return `codium-devcontainer-${getWorkspaceId(wsf)}`;
+        return `${CONTAINER_NAME_PREFIX}-${getWorkspaceId(wsf)}`;
     }
 
     public static getContainerName(wsf: string): string {
