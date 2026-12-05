@@ -4,7 +4,7 @@ import * as crypto from "node:crypto";
 import * as schema from "../parser/schema";
 import { ConfigError, InternalError } from "../extension/error";
 import { HostUserInfo } from "../common/utils";
-import { CONTAINER_CONFIG_VERSION, CONTAINER_NAME_PREFIX, EXTENSION_ID, SERVER_DIR } from "../common/constants";
+import { getExtensionId, CONTAINER_CONFIG_VERSION, CONTAINER_NAME_PREFIX, EXTENSION_ID, SERVER_DIR } from "../common/constants";
 import { getWorkspaceId } from "../extension/workspace";
 
 const USERNS_CONFLICT_FLAGS = ["--userns", "--uidmap", "--gidmap"];
@@ -78,6 +78,18 @@ export enum ContainerEngine {
     docker = "docker",
 };
 
+export const ContainerLabelNames = {
+    ConfigId: `${EXTENSION_ID}.configId`,
+    ConfigVersion: `${EXTENSION_ID}.configVersion`,
+    WorkspaceId: `${EXTENSION_ID}.workspaceId`,
+};
+
+export interface ContainerLabels {
+    configId: string,
+    configVersion: number,
+    workspaceId: string,
+};
+
 /**
  * Engine flavor from the `dockerPath` setting's executable name. `podman` or `docker` for
  * now. Anything else (wrappers etc) is `none` which falls back to docker's rules usually.
@@ -90,17 +102,30 @@ export function detectEngine(dockerPath: string): ContainerEngine {
     return ContainerEngine.none;
 }
 
-export const ContainerLabelNames = {
-    ConfigId: `${EXTENSION_ID}.configId`,
-    ConfigVersion: `${EXTENSION_ID}.configVersion`,
-    WorkspaceId: `${EXTENSION_ID}.workspaceId`,
-};
-
-export interface ContainerLabels {
-    configId: string,
-    configVersion: number,
-    workspaceId: string,
-};
+/**
+ * Hash for container and image names
+ *
+ * Combines
+ * * extension `publisher.name` from `package.json` to prevent collisions against
+ *   forks or similar workspace hash scheme
+ * * {@link CONTAINER_CONFIG_VERSION}: a bump gets a new container (and images). Containers from
+ *   other versions are left as-is, and best-effort stop with `stopOtherVersionContainers`,
+ *   so an upgrade or downgrade should never touch those (in case a user has unsaved data in the
+ *   container's filesystem)
+ * * local workspace path
+ *
+ * Not the package.json `version` coz dev builds change it per commit. Not {@link getWorkspaceId}
+ * either, that one keys logs, global state and the workspaceId label and must stay stable
+ *
+ * Note: you probably shouldn't use this directly, except for {@link ContainerConfig._getNameId}
+ */
+export function _getNameHashId(wsf: string, _ver: number = CONTAINER_CONFIG_VERSION.version): string {
+    return crypto
+        .createHash("sha256")
+        .update(`${getExtensionId()}\0${_ver}\0${wsf}`)
+        .digest("hex")
+        .slice(0, 16);
+}
 
 export class ContainerConfig<T extends schema.Config = schema.Config> {
     public readonly cfg: T;
@@ -697,20 +722,23 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
         }
     }
 
-    public static getNameId(wsf: string): string {
-        return `${CONTAINER_NAME_PREFIX}-${getWorkspaceId(wsf)}`;
+    /**
+     * You probably shouldn't use this directly, you probably need {@link getContainerName}
+     * yes I know I wrote this for myself
+     */
+    public static _getNameId(wsf: string): string {
+        return `${CONTAINER_NAME_PREFIX}-${_getNameHashId(wsf)}`;
     }
 
     public static getContainerName(wsf: string): string {
-        return ContainerConfig.getNameId(wsf);
+        return ContainerConfig._getNameId(wsf);
     }
 
     /**
-     *
      * Only for use in tests. Not to be used directly
      */
     public static _getStage1ImageName(wsf: string): string {
-        return ContainerConfig.getNameId(wsf);
+        return ContainerConfig._getNameId(wsf);
     }
 
     /**

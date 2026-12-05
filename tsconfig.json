@@ -17,6 +17,7 @@
         "noUnusedParameters": true,
         "noImplicitOverride": true,
         "forceConsistentCasingInFileNames": true,
+        "resolveJsonModule": true,
 		"exactOptionalPropertyTypes": false
     },
     "include": ["src/**/*"],

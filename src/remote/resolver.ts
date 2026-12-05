@@ -159,11 +159,9 @@ export class DevContainerResolver implements vscode.RemoteAuthorityResolver, vsc
         const hostEnv = await getExecCtx().env();
         const containerConfig = ContainerConfig.create(this.localWsf.fsPath, devcontainerJson.fsPath, parsedConfig, hostEnv.env, { engine: engine });
 
-        // Containers from other extension versions need no prompt: CONTAINER_CONFIG_VERSION is part of
-        // the container name (getContainerNameId), so a version change gets its own container and the
-        // old one is only stopped (ContainerState.stopOtherVersionContainers), never removed
-
         progress.report({ message: "Building image and starting container...", increment: 15 });
+
+        // Containers from other extension versions are stopped (best effort) before starting this new one
         this.containerState = await ContainerState.create(this.localWsf.fsPath, containerConfig, settings, buildOpt);
 
         const containerId = await this.containerState.getContainerId();

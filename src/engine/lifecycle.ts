@@ -120,6 +120,13 @@ export class ContainerState {
         // probe and write it as soon as the container runs. if `undefined`, container is already running
         let envfile: string | undefined;
 
+        // before we start, check for existing running containers from older versions
+        // we can query for them using labels, as they're stable, instead of the name which changes
+        // after a configVersion bump
+        if (containerExists === undefined || !containerExists.State.Running) {
+            await ret.stopOtherVersionContainers();
+        }
+
         let lifecycleCmds = true;
         if (containerExists === undefined) {
             containerId = await ret.createContainer();
@@ -441,6 +448,45 @@ export class ContainerState {
         }
         else {
             return ret.stdout.trim();
+        }
+    }
+
+    /**
+     * Stops containers created with different `configVersion`s from what the current one supports. Instead
+     * of using the container name (which change with `configVersion`), use the label instead. It's stable.
+     * Query by label and stop them. _Without removing them_. Keeping them lets user recover data if they
+     * need to. Leave removal up to them.
+     *
+     * Why stop? Allows for ports to be reclaimed. If stopping fails, container create fails, no big deal since
+     * we report creation errors. Only warn.
+     *
+     * TODO: Notify user? `* smaks forehead * sambady tocuch-a your spa-ghett`
+     */
+    private async stopOtherVersionContainers() {
+        const res = await run([
+            ...this.cmd,
+            "ps",
+            "--filter", `label=${ContainerConfig.getWorkspaceIdLabel(this.cc.workspaceFolder)}`,
+            "--format", "{{.Names}}",
+        ], { cwd: this.workspaceFolder });
+
+        if (res.exit !== 0) {
+            getLogSink().warn("stopOtherVersionContainers: could not list containers. Will not attempt to"
+              + ` detect/stop other configVersion containers ${formatCmdErr(res)}`);
+            return;
+        }
+
+        const others = res.stdout
+            .split("\n")
+            .map(n => n.trim())
+            .filter(n => n && n !== this.getContainerName());
+
+        for (const name of others) {
+            getLogSink().info(`stopOtherVersionContainers: stopping ${name}: container for this workspace from another extension version (NOT removing it)`);
+            const stop = await run([...this.cmd, "stop", name], { cwd: this.workspaceFolder });
+            if (stop.exit !== 0) {
+                getLogSink().warn(`stopOtherVersionContainers: could not stop ${name}: ${formatCmdErr(stop)}`);
+            }
         }
     }
 

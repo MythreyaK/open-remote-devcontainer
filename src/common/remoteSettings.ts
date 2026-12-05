@@ -82,7 +82,7 @@ export async function getRemoteserverConfiguration(): Promise<Partial<Settings>>
     getLogSink().info(`getRemoteserverConfiguration: remote.SSH.serverInstallPath[${hostname}]: ${logmsg}`);
 
     // TODO:
-    // For now, aame as main v0.7.5:
+    // For now, same as main v0.7.5:
     // * a readable remote-machine settings file is used as-is. keys it doesn't set get the defaults, not
     //   the user's values
     // * no machine file (the usual case) = use the user settings
