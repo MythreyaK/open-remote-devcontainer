@@ -52,7 +52,7 @@ jobs:
 
       - name: Install and compile
         shell: bash
-        run: npm ci && npm run dts && npm run compile
+        run: npm ci && npm run compile
 
       - name: version tag check
         if: github.ref_type == 'tag'
@@ -111,7 +111,7 @@ jobs:
 
       - name: Install and compile
         shell: bash
-        run: npm ci && npm run dts
+        run: npm ci
 
       - name: Build
         id: build

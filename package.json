@@ -202,8 +202,7 @@
     "package": "npm run verify && npm run build:prod && npm run vsce",
     "package:all": "npm run verify:all && npm run build:prod && npm run vsce",
     "package:clean": "npm run build:clean && npm run package",
-    "vsce": "vsce package",
-    "dts": "cd src/remote/typings && dts dev"
+    "vsce": "vsce package"
   },
   "dependencies": {
     "jsonc-parser": "^3.3.1",
@@ -214,7 +213,6 @@
     "@types/node": "^24.13.6",
     "@types/vscode": "^1.110.0",
     "@vitest/coverage-v8": "5.0.5",
-    "@vscode/dts": "^0.4.1",
     "@vscode/vsce": "^4.0.0",
     "esbuild": "^0.28.1",
     "eslint": "^10.5.0",

@@ -37,7 +37,7 @@ jobs:
 
       - name: Install npm packages
         shell: bash
-        run: npm ci && npm run dts && npm run compile
+        run: npm ci && npm run compile
 
       - name: Unit tests
         env:
