@@ -121,6 +121,11 @@ function test_deps() {
         echo "INSTALL_SCRIPT_ERROR: 'xargs' not found or not functional";
         print_envs_exit "${DEPENDENCIES_NOT_INSTALLED}";
     fi
+    # needed for install lock and daemon lock, otherwise, a missing dep 🏴‍☠️ looks like a lock timeout
+    if ! command -v flock &>/dev/null || ! command -v timeout &>/dev/null; then
+        echo "INSTALL_SCRIPT_ERROR: 'flock' and 'timeout' must be installed (util-linux, coreutils or busybox)";
+        print_envs_exit "${DEPENDENCIES_NOT_INSTALLED}";
+    fi
 }
 
 function kill_server_and_remove_all() {
