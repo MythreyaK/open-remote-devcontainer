@@ -598,12 +598,17 @@ export class ContainerState {
         const checkExists = await this.tryContainerInspect(this.getContainerName());
         if (checkExists !== undefined && checkExists.State.Running) {
             // TODO: token in tempdir?
+            // TODO: honor remoteEnv.HOME everywhere
+            // using $HOME here is problematic right now because it can get overridden in
+            // getExecArgs, which sources from the envfile. this HOME here is the OG home,
+            // not the updated one from the envfile (which has what user set in `remoteEnv`)
+            const tokenPath = path.posix.join(this.getRemoteHomeDir(), SERVER_DIR, `${this.productJson.commit}.token`);
             const token = await run([
                 ...this.cmd,
                 ...this.cc.getExecArgs(this.getContainerName(), this.remoteEnvProbe),
                 "bash",
                 "-c",
-                `cat \${HOME}/${SERVER_DIR}/${this.productJson.commit}.token`,
+                `cat ${utils.shellEscape(tokenPath)}`,
             ], { cwd: this.workspaceFolder });
 
             if (token.exit !== 0 || token.stdout.trim().length !== UUID_TOKEN_LEN) {
@@ -729,6 +734,7 @@ export class ContainerState {
         }
 
         const remoteHomeDir = this.getRemoteHomeDir();
+        const serverDir = utils.shellEscape(path.posix.join(remoteHomeDir, SERVER_DIR));
         const info: server.ScriptInstallInfo = {
             port: DEVCONTAINER_SERVER_LISTEN_PORT,
             extensions: extensionList,
@@ -749,9 +755,9 @@ export class ContainerState {
                 ...this.cc.getExecArgs(this.getContainerName(), this.remoteEnvProbe, { interactive: true }),
                 "bash",
                 "-c",
-                `mkdir -p \${HOME}/${SERVER_DIR}`
-                + ` && cat > \${HOME}/${SERVER_DIR}/codium-daemon-monitor.ts-$$` // cash money $$
-                + ` && mv \${HOME}/${SERVER_DIR}/codium-daemon-monitor.ts-$$ \${HOME}/${SERVER_DIR}/codium-daemon-monitor.ts`,
+                `mkdir -p ${serverDir}`
+                + ` && cat > ${serverDir}/codium-daemon-monitor.ts-$$` // cash money $$
+                + ` && mv ${serverDir}/codium-daemon-monitor.ts-$$ ${serverDir}/codium-daemon-monitor.ts`,
             ],
             {
                 cwd: this.workspaceFolder,
