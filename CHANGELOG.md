@@ -1,5 +1,54 @@
 # Open Remote - Devcontainer: Changelog
 
+## v0.7.6
+
+#### Breaking changes: 
+* Changed container naming scheme and metadata version, so all workspaces get new images and containers with this update. Existing containers and images are _not_ removed (containers are stopped; images left as-is). 
+  * New containers and images are named `vscodium-devcontainer-*`
+  * To list all containers and images created with pre-`v0.7.6` (by this extension, obviously), run
+    ```sh
+    $ docker ps -a --filter 'name=^codium-devcontainer-'               # or podman
+    $ docker image ls --format '{{.ID}} {{.Repository}}:{{.Tag}}' \
+        | awk '$2 ~ /^(localhost\/)?codium-devcontainer-/'             
+    ```
+* **Server install**: server install directory is now at `~/.vscodium-devcontainer`, with a subdirectory per commit. Fixes issue [#7: --install-extensions during server install makes them "built-in" and uninstallable](https://github.com/MythreyaK/open-remote-devcontainer/issues/7)
+* **Container requirements**: the container needs `curl`, `tar`, `pgrep` (usually from `procps` package), `xargs`, `flock`, `timeout`. The stage-2 image build installs `curl` and `procps` on alpine, debian/ubuntu (if missing), and fedora. Anything else needs them preinstalled, including rhel-likes (Rocky, Alma, UBI). Add `procps-ng` to your image
+
+#### Improvements:
+- **Server daemon:** `codium-server` now runs under a monitor process `open-remote-devcontainerd` in the container, to support `shutdownAction` in the future, and prevent concurrent installs from clobbering each other
+- **Security:**
+  - Server port is published on `127.0.0.1`, instead of `0.0.0.0`
+  - Connection token, launch config, and `remoteEnv` are no longer exposed in the cmdline
+- **Env:** container processes get the login shell env, and `PATH` merge is based on `devcontainers/cli`. Bad `remoteEnv` names (`MY-VAR`, `UID`, etc...) are dropped
+- **Mounts:** `mounts: [{...}...]` now uses `--mount` under the hood. `options` are passed in as `--mount` form, and falls back to `-v` for options docker's `--mount` doesn't support (`z`/`Z`). Paths with `,` `"` `=` are quoted properly. Relative or missing bind sources now fail on docker, where they previously silently became a volume or got created
+- **`workspaceFolder`:** It can now be different from the mount target. Lifecycle commands run there, and the window opens there (spec compliance)
+- **Git config:** copied into the container if it doesn't have one. For devcontainers over SSH, it is copied from the SSH host, instead of the local machine
+- **Settings:** `dockerPath` and `extraArgs` set in the devcontainer's own "Remote" settings no longer pick the host's engine (and no longer break reconnecting via VS Code's settings cache)
+  * **Note**: If you are stuck with a broken devcontainer because of a bad value set in a container's "Remote" scoped settings, delete vscode's local settings cache `~/.config/VSCodium/CachedConfigurations/user/devcontainer-remote+*`, and try reconnecting. To find the cache, 
+    ```sh
+    $ grep -irl dev.containers.dockerPath "$HOME/.config" | grep -i devcontainer-remote
+    .config/VSCodium/CachedConfigurations/user/devcontainer-remote+2f68..6f6/configuration.json
+    # delete this file, attempt reconnect
+    ```
+- Fix: detect `podman.exe` and `docker.exe` correctly (even though no windows support yet)
+- Fix: stalled server downloads time out instead of hanging
+
+#### Misc:
+- Server daemon shows up in `ps` as 
+- SSH socket dir moved from `/tmp/codium-open-remote-devcontainer-ipc` to `/tmp/open-remote-devcontainer-ipc`
+
+#### Dev:
+- npm audit bump: cross-spawn, minimatch, @azure/msal-node, eslint, typescript-eslint, vsce, vitest; drop ovsx
+- proposed API typings vendored; MIT (CI got `429`'d)
+- add new tests
+
+#### Known issues:
+- **Please report issues [here](https://github.com/MythreyaK/open-remote-devcontainer/issues)**
+- **Git config copy for devcontainer over SSH**: if the SSH host has none, the fallback to your local one works only when both machines have the same `$HOME` path
+- **Containers cannot share a `$HOME` directory**: Installs in other container after the first timeout because they see the same daemon lock
+- **docker + SELinux**: the default workspace mount isn't relabeled, so permission denied (podman is fine)
+- **`remoteEnv.HOME`** only applies to your processes (terminals, lifecycle commands). The server still installs into the container user's real home, so it fails if that home isn't writable (e.g. podman setting `HOME=/root` for a non-root user)
+
 ## v0.7.5
 
 #### Misc: 
