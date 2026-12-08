@@ -5,12 +5,12 @@ import * as workspace from "./workspace";
 import { ContainerConfig, LifecycleCmd } from "../engine/container";
 import { parseDevcontainer } from "../parser/parser";
 import { encodeRemoteAuthority } from "../remote/resolver";
-import { BuildOpts, queryContainerConfigId } from "../engine/lifecycle";
+import { BuildOpts, queryContainerLabels } from "../engine/lifecycle";
 import { BuildOptIntent } from "../common/globalState";
 import { getLogfilePath, getLogSink } from "./log";
-import { EXTENSION_ID } from "../common/constants";
+import { CONTAINER_CONFIG_VERSION, EXTENSION_ID } from "../common/constants";
 import { InternalError } from "./error";
-import { fmtErr, getEngineCmd } from "../common/utils";
+import { fmtErr } from "../common/utils";
 import { getExecCtx } from "../common/ctx/ctx";
 
 enum RebuildPrompt {
@@ -18,6 +18,13 @@ enum RebuildPrompt {
     Rebuild = "Yes",
     No = "No (Reuse existing)",
 }
+
+export enum Staleness {
+    Unknown = "Unknown", // idk, doesn't exist or bad state
+    Fresh = "Fresh", // same as expected
+    OlderConfigVer = "OlderConfigVer", // config ID is same, but older CONTAINER_CONFIG_VERSION
+    Stale = "Stale", // config ID is not same
+};
 
 export function getCmd(suffix: string) {
     return `${EXTENSION_ID}.${suffix}`;
@@ -44,8 +51,10 @@ export async function openRemote(ctx: vscode.ExtensionContext, opts: BuildOpts =
     const devcontainerJson = await workspace.findDevcontainerJson(localWsf);
     const parsedConfig = await parseDevcontainer(devcontainerJson);
     const cc = ContainerConfig.create(localWsf.fsPath, devcontainerJson.fsPath, parsedConfig);
+    // TODO: prompt for version check force-rebuild
+    const stale = await isConfigStale(cc);
 
-    if (opts === BuildOpts.Default && await isConfigStale(localWsf, cc)) {
+    if (opts === BuildOpts.Default && (stale === Staleness.Stale || stale === Staleness.OlderConfigVer)) {
         const userOpt = await promptBuildOpt();
         if (userOpt === undefined) {
             vscode.window.showInformationMessage("Cancelled (no option selected).");
@@ -75,7 +84,13 @@ export async function showDevcontainerFile() {
     const file = await workspace.findDevcontainerJson(localWsf);
     const parsedConfig = await parseDevcontainer(file);
     const cc = ContainerConfig.create(localWsf.fsPath, file.fsPath, parsedConfig);
-    vscode.commands.executeCommand("vscode.open", workspace.remapToCurrentAuthority(localWsf, file, cc.getRemoteMountDir()));
+    const mountTarget = cc.getWorkspaceMountTarget();
+    if (mountTarget === undefined && workspace.isRemoteDevcontainerSession()) {
+        // the local file isn't in the container when the workspace isn't mounted
+        vscode.window.showWarningMessage('`devcontainer.json` not found: Workspace not mounted (`workspaceMount: ""`)');
+        return;
+    }
+    vscode.commands.executeCommand("vscode.open", workspace.remapToCurrentAuthority(localWsf, file, mountTarget ?? ""));
 }
 
 export function showLogFile() {
@@ -102,7 +117,7 @@ export async function onRemoteReady(ctx: vscode.ExtensionContext): Promise<void>
             `Post Attach: ${name}`,
             "devcontainer",
             new vscode.ProcessExecution(cmdArgs[0], cmdArgs.slice(1), {
-                cwd: cc.getRemoteMountDir(),
+                cwd: cc.getContainerWorkspaceFolder(),
             }),
         );
         task.presentationOptions = {
@@ -147,7 +162,7 @@ async function _openRemote(ctx: vscode.ExtensionContext, localWsf: vscode.Uri, c
         vscode.Uri.from({
             scheme: "vscode-remote",
             authority: encodeRemoteAuthority(localWsf.fsPath),
-            path: cc.getRemoteMountDir(),
+            path: cc.getContainerWorkspaceFolder(),
         }),
     );
 }
@@ -162,15 +177,22 @@ function promptBuildOpt() {
     );
 }
 
-export async function isConfigStale(localWsf: vscode.Uri, cc: ContainerConfig): Promise<boolean | undefined> {
-    const cmd = getEngineCmd(await getExecCtx().getSettings());
-    const containerConfigId = await queryContainerConfigId(cmd, localWsf.fsPath);
+export async function isConfigStale(cc: ContainerConfig): Promise<Staleness> {
+    const labels = await queryContainerLabels(cc);
 
-    if (!containerConfigId) {
-        return undefined;
+    if (!labels) {
+        return Staleness.Unknown;
     }
 
-    return containerConfigId !== cc.getConfigId();
+    if (labels.configId === cc.getConfigId() && labels.configVersion === CONTAINER_CONFIG_VERSION.version) {
+        return Staleness.Fresh;
+    }
+    else if (labels.configId === cc.getConfigId() && labels.configVersion !== CONTAINER_CONFIG_VERSION.version) {
+        return Staleness.OlderConfigVer;
+    }
+    else {
+        return Staleness.Stale;
+    }
 }
 
 export async function remotePromptRebuildIfStale(ctx: vscode.ExtensionContext) {
@@ -184,8 +206,9 @@ export async function remotePromptRebuildIfStale(ctx: vscode.ExtensionContext) {
     const hostEnv = await getExecCtx().env();
     const cc = ContainerConfig.create(localWsf.fsPath, devcontainerJson.fsPath, parsedConfig, hostEnv.env);
 
-    isConfigStale(localWsf, cc).then((isStale) => {
-        if (isStale) {
+    isConfigStale(cc).then((stale) => {
+        // TODO: prompt for version check force-rebuild
+        if (stale === Staleness.Stale || stale === Staleness.OlderConfigVer) {
             return promptBuildOpt().then(async (userOpt) => {
                 if (userOpt === undefined) {
                     vscode.window.showInformationMessage("Cancelled (no option selected).");

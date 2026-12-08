@@ -128,7 +128,14 @@ export async function createDevcontainerConfigWatcher(ctx: vscode.ExtensionConte
     const localWsf = getLocalWorkspaceFolder();
     const parsedConfig = await parseDevcontainer(configPath);
     const cc = ContainerConfig.create(localWsf.fsPath, configPath.fsPath, parsedConfig);
-    const watchPath = remapToCurrentAuthority(localWsf, configPath, cc.getRemoteMountDir());
+    const mountTarget = cc.getWorkspaceMountTarget();
+    // TODO: clean this up, messy
+    if (mountTarget === undefined && isRemoteDevcontainerSession()) {
+        // devcontainer.json isn't in the container when the workspace isn't mounted with workspaceMount
+        getLogSink().warn("configWatcher: not watching the config: workspace is not mounted in the container (`workspaceMount` is empty)");
+        return new vscode.Disposable(() => { });
+    }
+    const watchPath = remapToCurrentAuthority(localWsf, configPath, mountTarget ?? "");
     const configName = path.posix.basename(watchPath.path);
     const configDir = vscode.Uri.joinPath(watchPath, "..");
     const pattern = new vscode.RelativePattern(configDir, configName);

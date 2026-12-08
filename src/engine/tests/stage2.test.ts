@@ -9,7 +9,7 @@ import { HostUserInfo } from "../../common/utils";
 import * as schema from "../../parser/schema";
 import * as lf from "../lifecycle";
 
-import { getMockSettings, getTestTimeout, initMocks } from "../../tests/common";
+import { getMockSettings, getTestEngine, getTestTimeout, initMocks } from "../../tests/common";
 import { CAT_PIPE_STDIN_WORKAROUND } from "../../common/constants";
 
 function testWsf(label: string) {
@@ -29,6 +29,7 @@ initMocks();
 
 describe.skipIf(!SETTINGS.dockerPath)("stage2 UID remapping", () => {
     const engine = SETTINGS.dockerPath;
+    const engineKind = getTestEngine();
 
     const images: string[] = [];
 
@@ -71,7 +72,7 @@ describe.skipIf(!SETTINGS.dockerPath)("stage2 UID remapping", () => {
 
     test("root user skips remapping", async () => {
         const { localWsf, cfgPath } = testWsf("root-skip");
-        const cc = ContainerConfig.create(localWsf, cfgPath, imgCfg(), {});
+        const cc = ContainerConfig.create(localWsf, cfgPath, imgCfg(), {}, { engine: engineKind });
         const build = await buildStage2(cc, { uid: 0, gid: 0, name: "root" });
         const output = build.stdout.trim() + build.stderr.trim();
         expect(build.exit).eq(0);
@@ -82,7 +83,7 @@ describe.skipIf(!SETTINGS.dockerPath)("stage2 UID remapping", () => {
 
     test("remaps existing user UID/GID to host values", async () => {
         const { localWsf, cfgPath } = testWsf("remap-basic");
-        const cc = ContainerConfig.create(localWsf, cfgPath, imgCfg({ remoteUser: "ubuntu" }), {});
+        const cc = ContainerConfig.create(localWsf, cfgPath, imgCfg({ remoteUser: "ubuntu" }), {}, { engine: engineKind });
         const build = await buildStage2(cc, { uid: 5000, gid: 5000, name: "host" });
         expect(build.exit).eq(0);
 
@@ -97,7 +98,7 @@ describe.skipIf(!SETTINGS.dockerPath)("stage2 UID remapping", () => {
         // https://github.com/devcontainers/cli/issues/494
         // GID 100 ("users" group) exists in ubuntu:24.04. UID must still be remapped.
         const { localWsf, cfgPath } = testWsf("gid-exists");
-        const cc = ContainerConfig.create(localWsf, cfgPath, imgCfg({ remoteUser: "ubuntu" }), {});
+        const cc = ContainerConfig.create(localWsf, cfgPath, imgCfg({ remoteUser: "ubuntu" }), {}, { engine: engineKind });
         const build = await buildStage2(cc, { uid: 2345, gid: 100, name: "host" });
         expect(build.exit).eq(0);
 
@@ -108,7 +109,7 @@ describe.skipIf(!SETTINGS.dockerPath)("stage2 UID remapping", () => {
 
     test("UPDATE_REMOTE_UID=false skips remapping", async () => {
         const { localWsf, cfgPath } = testWsf("skip-remap");
-        const cc = ContainerConfig.create(localWsf, cfgPath, imgCfg({ remoteUser: "ubuntu", updateRemoteUserUID: false }), {});
+        const cc = ContainerConfig.create(localWsf, cfgPath, imgCfg({ remoteUser: "ubuntu", updateRemoteUserUID: false }), {}, { engine: engineKind });
         const build = await buildStage2(cc, { uid: 9999, gid: 9999, name: "host" });
         expect(build.exit).eq(0);
         const output = build.stdout.trim() + build.stderr.trim();
@@ -122,7 +123,7 @@ describe.skipIf(!SETTINGS.dockerPath)("stage2 UID remapping", () => {
 
     test("nonexistent user fails with descriptive error", async () => {
         const { localWsf, cfgPath } = testWsf("no-user");
-        const cc = ContainerConfig.create(localWsf, cfgPath, imgCfg({ remoteUser: "doesnotexist" }), {});
+        const cc = ContainerConfig.create(localWsf, cfgPath, imgCfg({ remoteUser: "doesnotexist" }), {}, { engine: engineKind });
 
         const build = await buildStage2(cc, { uid: 1000, gid: 1000, name: "host" });
         expect(build.exit).not.eq(0);
@@ -146,7 +147,7 @@ describe.skipIf(!SETTINGS.dockerPath)("stage2 UID remapping", () => {
         ], { cwd: __dirname, stdin: dockerfile });
         expect(setupBase.exit).eq(0);
 
-        const cc = ContainerConfig.create(localWsf, cfgPath, imgCfg({ image: baseTag, remoteUser: "foobar" }), {});
+        const cc = ContainerConfig.create(localWsf, cfgPath, imgCfg({ image: baseTag, remoteUser: "foobar" }), {}, { engine: engineKind });
         const build = await buildStage2(cc, { uid: 1000, gid: 1000, name: "host" });
         expect(build.exit).eq(0);
         const output = build.stdout.trim() + build.stderr.trim();
@@ -181,7 +182,8 @@ describe.skipIf(SETTINGS.dockerPath !== "podman")("podman: --userns=keep-id", ()
         const container = await lf.ContainerState.create(localWsf, cc, SETTINGS);
         containers.push(container);
 
-        const wsDir = container.getConfig().getRemoteMountDir();
+        const wsDir = container.getConfig().getWorkspaceMountTarget();
+        if (!wsDir) { throw new Error("Expected default mount to be present"); }
 
         const read = await container.engineExec(["ls", wsDir]);
         expect(read.exit).eq(0);
@@ -213,7 +215,8 @@ describe.skipIf(SETTINGS.dockerPath !== "podman")("podman: --userns=keep-id", ()
         const container = await lf.ContainerState.create(localWsf, cc, SETTINGS);
         containers.push(container);
 
-        const wsDir = container.getConfig().getRemoteMountDir();
+        const wsDir = container.getConfig().getWorkspaceMountTarget();
+        if (!wsDir) { throw new Error("Expected default mount to be present"); }
 
         const read = await container.engineExec(["ls", wsDir]);
         expect(read.exit).eq(0);

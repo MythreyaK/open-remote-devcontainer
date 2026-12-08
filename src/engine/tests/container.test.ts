@@ -1,8 +1,12 @@
 import path from "node:path";
+import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { describe, expect, test } from "vitest";
 
 import * as schema from "../../parser/schema";
-import { ContainerConfig, interpolateVars, interpolateLocal, interpolateContainer } from "../container";
+import { getWorkspaceId } from "../../extension/workspace";
+import { CONTAINER_CONFIG_VERSION, CONTAINER_NAME_PREFIX, EXTENSION_ID, getExtensionId } from "../../common/constants";
+import { ContainerConfig, interpolateVars, interpolateLocal, interpolateContainer, _getNameHashId } from "../container";
 
 import { sanityCheck, withDefaults } from "./common";
 import { initMocks } from "../../tests/common";
@@ -318,5 +322,54 @@ describe("config interpolation", () => {
             const id = ContainerConfig.create(localWsf, cfgPath, cfg, {}).getConfigId();
             expect(id, `expected configId to change for ${JSON.stringify(cfg)}`).not.eq(baseId);
         }
+    });
+});
+
+// container and image names uniqueness unique per full
+// { extension publisher.name, CONTAINER_CONFIG_VERSION, path }
+describe("container and image names uniqueness", () => {
+    const wsf = "/home/user/proj";
+
+    /* eslint-disable-next-line @typescript-eslint/no-unsafe-assignment */
+    const pkgJson = JSON.parse(readFileSync(path.join(__dirname, "../../../package.json"), "utf-8"));
+    const pkg = pkgJson as { publisher: string, name: string };
+
+    test("sanity", () => {
+        expect(EXTENSION_ID).eq("open-remote-devcontainer");
+        expect(getExtensionId()).eq("mythreyak.open-remote-devcontainer");
+        expect(getExtensionId()).eq(`${pkg.publisher}.${pkg.name}`);
+    });
+
+    test("format: prefix + 16 hex, stage 2 image adds `-uid`", () => {
+        const name = ContainerConfig.getContainerName(wsf);
+        expect(name).toMatch(new RegExp(`^${CONTAINER_NAME_PREFIX}-[0-9a-f]{16}$`));
+        expect(ContainerConfig._getStage1ImageName(wsf)).eq(name);
+        expect(ContainerConfig._getStage2ImageName(wsf)).eq(`${name}-uid`);
+    });
+
+    test("deterministic, different per path, independent of getWorkspaceId", () => {
+        expect(_getNameHashId(wsf)).eq(_getNameHashId(wsf));
+        expect(_getNameHashId(wsf)).not.eq(_getNameHashId("/home/user/other"));
+        // getWorkspaceId keys logs, global state and the workspaceId label: must not change with versions
+        expect(_getNameHashId(wsf)).not.eq(getWorkspaceId(wsf));
+    });
+
+    test("publisher.name from package.json is part of the hash", () => {
+        const expected = createHash("sha256")
+            .update(`${pkg.publisher}.${pkg.name}\0${CONTAINER_CONFIG_VERSION.version}\0${wsf}`)
+            .digest("hex")
+            .slice(0, 16);
+
+        expect(_getNameHashId(wsf)).eq(expected);
+    });
+
+    test("CONTAINER_CONFIG_VERSION bump gives a new name", () => {
+        // sanity default check
+        const before = _getNameHashId(wsf);
+        expect(_getNameHashId(wsf, CONTAINER_CONFIG_VERSION.version)).eq(before);
+
+        const orig = CONTAINER_CONFIG_VERSION.version;
+        expect(_getNameHashId(wsf, orig + 1)).not.eq(before);
+        expect(_getNameHashId(wsf, orig - 1)).not.eq(before);
     });
 });

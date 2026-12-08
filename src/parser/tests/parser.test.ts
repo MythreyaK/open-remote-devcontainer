@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import * as assert from "assert";
 
 import * as parser from "../schema";
+import { filterRemoteEnv, isValidRemoteEnvName } from "../parser";
 
 describe("Parser tests", () => {
     test("Parse mounts", () => {
@@ -105,22 +106,51 @@ describe("Parser tests", () => {
                 { test: "source=/foo,target=/bar", result: "/bar" },
                 { test: "source=/dir1/foo,target=/dir2/bar,type=bind", result: "/dir2/bar" },
                 { test: "source=/dir1/foo,target=/dir3/bar/baz,consistency=cached,foo=bar", result: "/dir3/bar/baz" },
+                // "target" inside the path value is not a second target
+                { test: "source=/dir1/foo,target=/dir3/bar/target,consistency=cached,foo=bar", result: "/dir3/bar/target" },
+                { test: "source=/dir1/foo,target=/target,consistency=cached,foo=bar", result: "/target" },
+                { test: "source=/dir1/foo,target=/target/bar,consistency=cached,foo=bar", result: "/target/bar" },
+                { test: "source=target,target=/target/bar,consistency=cached,foo=bar", result: "/target/bar" },
                 { test: "source=/home/用户/项目,target=/workspace/проект,type=bind", result: "/workspace/проект" },
                 { test: "source=/home/用户/项目,target=/workspace/проект/target,type=bind", result: "/workspace/проект/target" },
-
+                // docker/podman key aliases, keys are case-insensitive
+                { test: "src=/foo,dst=/bar,type=bind", result: "/bar" },
+                { test: "src=/foo,destination=/bar,type=bind", result: "/bar" },
+                { test: "src=/foo,dest=/bar,type=bind", result: "/bar" }, // podman only
+                { test: "Source=/foo,Target=/bar,Type=bind", result: "/bar" },
             ];
 
             for (const mount of mounts) {
-                expect(parser.extractWorkspaceMount(mount.test)).contains(mount.result);
+                expect(parser.extractWorkspaceMountTarget(mount.test)).eq(mount.result);
             }
         }
+    });
+
+    test("workspaceMount source: aliases, type=bind is case-insensitive, volumes have no host source", () => {
+        expect(parser.extractWorkspaceMountSource("src=/foo,dst=/bar,type=bind")).eq("/foo");
+        expect(parser.extractWorkspaceMountSource("SOURCE=/foo,target=/bar,TYPE=BIND")).eq("/foo");
+        expect(parser.extractWorkspaceMountSource("source=myvol,target=/bar")).toBeUndefined();
+        expect(parser.extractWorkspaceMountSource("source=myvol,target=/bar,type=volume")).toBeUndefined();
+        // no type: a volume named "target" (not a target), and volumes have no host source
+        expect(parser.extractWorkspaceMountSource("source=target,target=/target/bar")).toBeUndefined();
+        expect(parser.extractWorkspaceMountTarget("source=target,target=/target/bar")).eq("/target/bar");
+        // TODO: as a bind mount, "target" is the source as written. docker rejects relative bind paths,
+        // podman resolves them against its cwd. So ideally the local workspace folder for the engine's create cmd
+        expect(parser.extractWorkspaceMountSource("source=target,target=/target/bar,type=bind")).eq("target");
+
+        const res = parser.ConfigSchema.safeParse({
+            image: "ubuntu",
+            workspaceFolder: "/bar",
+            workspaceMount: "src=/foo,dst=/bar,type=bind",
+        });
+        expect(res.success).toBe(true);
     });
 
     test("Reject missing target in workspaceMount", () => {
         const data = {
             name: "foo",
             image: "ubuntu",
-            workspaceMount: 'source="/dir1/foo,tgt=bar',
+            workspaceMount: "source=/dir1/foo,tgt=bar",
         };
 
         const res = parser.ConfigSchema.safeParse(data);
@@ -128,13 +158,163 @@ describe("Parser tests", () => {
         expect(res.error?.message.search("not detect a 'target=...' mount")).greaterThan(0);
     });
 
+    test("Reject ${containerWorkspaceFolder[Basename]} in workspaceFolder and workspaceMount", () => {
+        const data = [
+            {
+                name: "foo",
+                image: "ubuntu",
+                workspaceFolder: "/workdir/${containerWorkspaceFolderBasename}",
+            },
+            {
+                name: "foo",
+                image: "ubuntu",
+                workspaceFolder: "/workdir/${containerWorkspaceFolder}/subdir",
+            },
+            {
+                name: "foo",
+                image: "ubuntu",
+                workspaceMount: "source=/home/username/workdir,target=/workdirs/${containerWorkspaceFolder}/subdir",
+            },
+            {
+                name: "foo",
+                image: "ubuntu",
+                workspaceMount: "source=/home/username/workdir,target=/workdirs/${containerWorkspaceFolderBasename}/subdir",
+            },
+        ];
+
+        for (const spec of data) {
+            const res = parser.ConfigSchema.safeParse(spec);
+            expect(res.success).toBe(false);
+            expect(res.error?.message.search("Circular reference")).greaterThan(0);
+        }
+    });
+
+    test("Reject zero source or target matches in workspaceMount", () => {
+        {
+            const jsonbase = { name: "foo", image: "ubuntu", workspaceFolder: "/foo" };
+            const jsondatas = [
+                { ...jsonbase, workspaceMount: "source=/foo,type=bind" },
+                { ...jsonbase, workspaceMount: "target=/dir2/bar" },
+                { ...jsonbase, workspaceMount: "target=/dir2/bar,type=bind" },
+            ];
+
+            for (const data of jsondatas) {
+                const res = parser.ConfigSchema.safeParse(data);
+                expect(res.success).toBe(false);
+                expect(res.error?.message.search("not detect a")).greaterThan(0);
+            }
+        }
+    });
+
+    test("Reject multiple source matches in workspaceMount", () => {
+        {
+            const jsonbase = { name: "foo", image: "ubuntu", workspaceFolder: "/foo" };
+            const jsondatas = [
+                { ...jsonbase, workspaceMount: "source=/foo,target=/bar,source=/fooo" },
+                { ...jsonbase, workspaceMount: "source=/home/用户/target=项目,target=/workspace,source=проект,type=bind" },
+            ];
+
+            for (const data of jsondatas) {
+                const res = parser.ConfigSchema.safeParse(data);
+                expect(res.success).toBe(false);
+                expect(res.error?.message.search("multiple mount source")).greaterThan(0);
+            }
+        }
+    });
+
+    test("extractWorkspaceMount*: options without '=' are skipped", () => {
+        // options without "=" in them (like readonly) are not key=value
+        // they should be skipped when looking for source or target
+        expect(parser.extractWorkspaceMountTarget("source=/a,target=/b,readonly")).eq("/b");
+        expect(parser.extractWorkspaceMountSource("source=/a,target=/b,type=bind,readonly")).eq("/a");
+    });
+
+    test("extractWorkspaceMount*: other key=value options are skipped by key name", () => {
+        expect(parser.extractWorkspaceMountTarget("source=/a,target=/b,consistency=cached,foo=bar")).eq("/b");
+    });
+
+    test("extractWorkspaceMount*: values may contain '='", () => {
+        expect(parser.extractWorkspaceMountTarget("source=/a,target=/b=c")).eq("/b=c");
+        expect(parser.extractWorkspaceMountSource("source=/a=b,target=/c,type=bind")).eq("/a=b");
+    });
+
+    test("extractWorkspaceMount*: a value containing 'target=' is not a second target", () => {
+        expect(parser.extractWorkspaceMountSource("source=/a/target=x,target=/b,type=bind")).eq("/a/target=x");
+        expect(parser.extractWorkspaceMountTarget("source=/a/target=x,target=/b,type=bind")).eq("/b");
+    });
+
+    test("extractWorkspaceMount*: zero or multiple source/target matches throw", () => {
+        // postparseCheck rejects these first, the functions should throw on their own too
+        expect(() => parser.extractWorkspaceMountTarget("source=/a")).toThrow("expected one `target=`");
+        expect(() => parser.extractWorkspaceMountTarget("target=/a,dst=/b")).toThrow("more than one `target=`");
+        expect(() => parser.extractWorkspaceMountSource("target=/a,type=bind")).toThrow("expected one `source=`");
+        expect(() => parser.extractWorkspaceMountSource("source=/a,src=/b,target=/c,type=bind")).toThrow("more than one `source=`");
+    });
+
+    test("splitMountOpts: quoting like docker / podman", () => {
+        expect(parser.splitMountOpts("type=bind,source=/a,target=/b"))
+            .toStrictEqual(["type=bind", "source=/a", "target=/b"]);
+
+        // whole option quoted: commas and "=" inside, a "" is a literal quote (so idk the
+        // first " kinda escapes and literal-izes the second ")
+        expect(parser.splitMountOpts('type=bind,"source=/a,b=c",target=/b'))
+            .toStrictEqual(["type=bind", "source=/a,b=c", "target=/b"]);
+
+        expect(parser.splitMountOpts('"source=/q""x",target=/b'))
+            .toStrictEqual(['source=/q"x', "target=/b"]);
+
+        expect(parser.splitMountOpts("source=/a,"))
+            .toStrictEqual(["source=/a", ""]);
+
+        // a bare " is rejected by both engines in a non-quoted field
+        expect(() => parser.splitMountOpts('source="/a,b",target=/b')).toThrow("quote the whole option");
+        expect(() => parser.splitMountOpts('"source=/a,target=/b')).toThrow("unterminated quote");
+        expect(() => parser.splitMountOpts('"source=/a"x,target=/b')).toThrow("after a closing quote");
+    });
+
+    test("mountOpt: quotes only when needed, round-trips through splitMountOpts", () => {
+        expect(parser.safeMount("source", "/home/u/proj")).eq("source=/home/u/proj");
+        expect(parser.safeMount("source", "/home/u/a,b")).eq('"source=/home/u/a,b"');
+        expect(parser.safeMount("source", '/home/u/say "hi"')).eq('"source=/home/u/say ""hi"""');
+
+        const paths = ["/a,b", '/q"x', '/a,"b"', '/""', "/,", '/x,y"z,"', '/ünïcode,ɐ"üwü'];
+        for (const p of paths) {
+            expect(parser.splitMountOpts(`${parser.safeMount("source", p)},target=/t`)).toStrictEqual([`source=${p}`, "target=/t"]);
+        }
+    });
+
+    test("workspaceMount: quoted option with commas, quoted value only is rejected", () => {
+        const baseJson = {
+            name: "foo",
+            image: "ubuntu",
+            workspaceFolder: "/foo",
+        };
+
+        {
+            const data = {
+                ...baseJson,
+                workspaceMount: '"source=/dir1/foo,source=bar",target=/dir2/bar,type=bind',
+            };
+            expect(parser.ConfigSchema.safeParse(data).success).toBe(true);
+            expect(parser.extractWorkspaceMountSource(data.workspaceMount)).eq("/dir1/foo,source=bar");
+            expect(parser.extractWorkspaceMountTarget(data.workspaceMount)).eq("/dir2/bar");
+        }
+        {
+            const data = {
+                ...baseJson,
+                workspaceMount: 'source="/dir1/foo,source=bar",target=/dir2/bar,type=bind',
+            };
+            const res = parser.ConfigSchema.safeParse(data);
+            expect(res.success).toBe(false);
+            expect(res.error?.message).contains("quote the whole option");
+        }
+    });
+
     test("Reject multiple target matches in workspaceMount", () => {
         {
             const jsonbase = { name: "foo", image: "ubuntu", workspaceFolder: "/foo" };
             const jsondatas = [
                 { ...jsonbase, workspaceMount: "source=/foo,target=/bar,target=/fooo" },
-                { ...jsonbase, workspaceMount: 'source="/dir1/foo,target=bar",target=/dir2/bar,type=bind' },
-                // { ...jsonbase, "workspaceMount": 'source=/dir1/foo,target=/dir3/bar/target,consistency=cached,foo=bar' },
                 { ...jsonbase, workspaceMount: "source=/home/用户/target=项目,target=/workspace,target=проект,type=bind" },
             ];
 
@@ -300,5 +480,35 @@ describe("Parser tests", () => {
         assert.ok(parser.isDockerfileBased(result));
         expect(result.build.context).toBe(".");
         expect(result.build.options).toStrictEqual([]);
+    });
+});
+
+describe("remoteEnv filters invalid keys", () => {
+    test("isValidRemoteEnvName: shell variable names only, no readonly vars", () => {
+        for (const ok of ["FOO", "foo", "_FOO", "FOO_1", "_", "PATH", "HOME"]) {
+            expect(isValidRemoteEnvName(ok), ok).toBe(true);
+        }
+        for (const bad of [
+            "", "1FOO", "MY-VAR", "MY VAR", "A=B", "FOO;rm",
+            "$FOO", "ÜwÜ", "UID", "EUID", "PPID", "SHELLOPTS",
+        ]) {
+            expect(isValidRemoteEnvName(bad), bad).toBe(false);
+        }
+    });
+
+    test("filterRemoteEnv: keeps valid keys (including null)", () => {
+        const { remoteEnv, filtered } = filterRemoteEnv({
+            "KEEP": "x",
+            "UNSET_ME": null,
+            "MY-VAR": "y",
+            "UID": "1234",
+        });
+        expect(remoteEnv).toStrictEqual({ KEEP: "x", UNSET_ME: null });
+        expect(filtered).toStrictEqual(["MY-VAR", "UID"]);
+    });
+
+    test("filterRemoteEnv: nothing filtered", () => {
+        expect(filterRemoteEnv({ A: "1" })).toStrictEqual({ remoteEnv: { A: "1" }, filtered: [] });
+        expect(filterRemoteEnv({})).toStrictEqual({ remoteEnv: {}, filtered: [] });
     });
 });

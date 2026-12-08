@@ -183,7 +183,6 @@ def run_pre_steps(args: argparse.Namespace) -> None:
 
     if args.with_npm:
         runCmd(["npm", "ci"])
-        runCmd(["npm", "run", "dts"])
 
 # ── Shared build logic ───────────────────────────────────────
 
@@ -339,7 +338,7 @@ def cmd_test(_args: argparse.Namespace | None = None) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Build open-remote-devcontainer")
     parser.add_argument("--with-checkout", action="store_true", help="Checkout the ref from --tag or --branch (ensures clean workspace first)")
-    parser.add_argument("--with-npm", action="store_true", help="Run npm ci && npm run dts")
+    parser.add_argument("--with-npm", action="store_true", help="Run npm ci")
     sub = parser.add_subparsers(dest="command", required=True)
 
     ci = sub.add_parser("ci", help="CI build (PR or branch)")

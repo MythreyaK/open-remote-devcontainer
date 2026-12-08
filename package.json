@@ -188,7 +188,7 @@
   "scripts": {
     "compile": "tsc --noEmit && eslint src",
     "build": "npm run build:dev",
-    "copy_templates": "cp src/remote/installServer.sh dist/ && cp src/engine/Dockerfile dist/ && cp src/remote/exec-pipe/remote.ts dist/",
+    "copy_templates": "cp src/remote/installServer.sh dist/ && cp src/engine/Dockerfile dist/ && cp src/remote/exec-pipe/remote.ts dist/ && cp src/remote/open-remote-devcontainerd.ts dist/",
     "build:dev": "node esbuild.js && npm run copy_templates",
     "build:prod": "node esbuild.js --production && npm run copy_templates",
     "build:clean": "rm -rf dist out",
@@ -202,8 +202,7 @@
     "package": "npm run verify && npm run build:prod && npm run vsce",
     "package:all": "npm run verify:all && npm run build:prod && npm run vsce",
     "package:clean": "npm run build:clean && npm run package",
-    "vsce": "vsce package",
-    "dts": "cd src/remote/typings && dts dev"
+    "vsce": "vsce package"
   },
   "dependencies": {
     "jsonc-parser": "^3.3.1",
@@ -213,15 +212,13 @@
     "@stylistic/eslint-plugin": "^5.10.0",
     "@types/node": "^24.13.6",
     "@types/vscode": "^1.110.0",
-    "@vitest/coverage-v8": "5.0.3",
-    "@vscode/dts": "^0.4.1",
+    "@vitest/coverage-v8": "5.0.5",
     "@vscode/vsce": "^4.0.0",
     "esbuild": "^0.28.1",
     "eslint": "^10.5.0",
     "jest-mock-vscode": "^4.12.0",
-    "ovsx": "^1.2.0",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.56.1",
-    "vitest": "5.0.3"
+    "vitest": "5.0.5"
   }
 }

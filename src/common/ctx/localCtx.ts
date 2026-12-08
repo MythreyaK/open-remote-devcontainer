@@ -97,12 +97,11 @@ export class LocalExecCtx implements ExecCtx {
     async getSettings(): Promise<settings.Settings> {
         // for user-local or remote-local workspace, settings is just
         // querying it via vscode's API it does the right thing even
-        // if on a remote machine
-        const ret = settings.withDefaults({
-            dockerPath: settings.getConfig<string>("dockerPath"),
-            extraArgs: settings.getConfig<string[]>("extraArgs"),
-            defaultExtensions: settings.getConfig<string[]>("defaultExtensions"),
-        });
+        // if on a remote machine. Except in a devcontainer window,
+        // where the API's remote settings are the container's, which
+        // we _don't_ want. {@link settings.getConfig} reads only the
+        // local user value there
+        const ret = settings.withDefaults(settings.getLocalSettings());
 
         getLogSink().debug(`LocalExecCtx.getSettings(): ${JSON.stringify(ret)}`);
         return ret;

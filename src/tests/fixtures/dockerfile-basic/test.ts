@@ -6,7 +6,7 @@ import { ContainerState } from "../../../engine/lifecycle";
 import { ContainerConfig } from "../../../engine/container";
 import { getHostUserInfo, parseEnv } from "../../../common/utils";
 
-import { initMocks, setupFixture, getMockSettings } from "../../common";
+import { initMocks, setupFixture, getMockSettings, getTestEngine } from "../../common";
 
 interface LifecycleEntry {
     cmd: string,
@@ -33,7 +33,7 @@ describe.skipIf(!SETTINGS.dockerPath)("integration: dockerfile-basic", async () 
     };
 
     test("create", async () => {
-        cc = ContainerConfig.create(localWsf, devcPath, config, localEnv);
+        cc = ContainerConfig.create(localWsf, devcPath, config, localEnv, { engine: getTestEngine() });
         expect(cc.isDockerfileBased()).toBe(true);
         expect(cc.isImageBased()).toBe(false);
         container = await ContainerState.create(localWsf, cc, SETTINGS);
@@ -63,7 +63,7 @@ describe.skipIf(!SETTINGS.dockerPath)("integration: dockerfile-basic", async () 
         expect(containerEnvs.LOCAL_WSF).eq(localWsf);
         expect(containerEnvs.CENV_STATIC).eq("static-val");
 
-        const remoteWsf = cc.getRemoteMountDir();
+        const remoteWsf = cc.getContainerWorkspaceFolder();
         const remoteOut = await container.engineExec(["bash", "-c", "env -0"]);
         expect(remoteOut.exit).eq(0);
         const remoteEnvs = parseEnv(remoteOut.stdout);

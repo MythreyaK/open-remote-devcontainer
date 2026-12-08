@@ -1,0 +1,21 @@
+{
+    "image": "ubuntu:24.04",
+
+    "onCreateCommand": "apt update -qq && apt install -y -qq --no-install-recommends git >/dev/null",
+
+    // env probe uses bash login shell (`bash -il`), and bash login shells read the
+    // first of [~/.bash_profile, ~/.bash_login, ~/.profile]. ubuntu only has ~/.profile
+
+    // use HOME too as that should be set. Also resets PATH like debian's /etc/profile does,
+    // dropping container PATH entries (/usr/local/bin). The env file should merge them back
+    "postCreateCommand": "printf '%s\\n' 'export XDG_CONFIG_HOME=\"$HOME/.xdg-config\"' 'export PATH=\"$HOME/.xdg-bin:/usr/bin:/bin\"' >> \"$HOME/.profile\"",
+
+    // this should have 'XDG_CONFIG_HOME' set only after a container restart
+    // because re-probe happens after _all_ lifecycle commands, so first run
+    // does not (_should not_) see the env set from `postCreateCommand`
+    "postStartCommand": "echo \"$XDG_SET_PROBE\" > /tmp/ord-xdg-poststart",
+
+    "remoteEnv": {
+        "XDG_SET_PROBE": "${containerEnv:XDG_CONFIG_HOME:unset}"
+    }
+}

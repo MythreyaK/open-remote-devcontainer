@@ -10,19 +10,43 @@ SHELL [ "/bin/sh", "-c" ]
 
 USER root
 
-RUN set -e;                                     \
-_M="{{DEVCONTAINER_STAGE2";                     \
-NOUPD_MSG="UPDATE_REMOTE_UID was false";        \
-OS_ID=$(. /etc/os-release && echo "$ID");       \
-if [ "$OS_ID" = "alpine" ]; then                \
-    apk add bash curl shadow libstdc++;         \
-elif [ "$OS_ID" = "ubuntu" ]; then              \
-    apt update -y && apt install -y curl;       \
-elif [ "$OS_ID" = "fedora" ]; then              \
-    dnf install -y curl;                        \
-fi;                                             \
+# TODO: stage2 shouldn't need network ideally. is it user's responsibility to install these?
+# * debian/ubuntu: install only what's missing, images that have both shouldn't need network.
+# * fedora by ID only: rhel-likes have "fedora" in ID_LIKE and ship curl-minimal, which conflicts
+#   with `dnf install curl`. so nothing installed on rhel-likes, like 0.7.5, user's responsibility
+#   for now
+
+RUN set -e;                                                     \
+_M="{{DEVCONTAINER_STAGE2";                                     \
+NOUPD_MSG="UPDATE_REMOTE_UID was false";                        \
+OS_ID=$(. /etc/os-release && echo "$ID");                       \
+OS_LID=$(. /etc/os-release && echo "$ID_LIKE");                 \
+HAS_CURL=1; command -v curl >/dev/null 2>&1 || HAS_CURL=0;      \
+HAS_PGREP=1; command -v pgrep >/dev/null 2>&1 || HAS_PGREP=0;   \
+case " $OS_ID $OS_LID " in                                      \
+    *" alpine "*)                                               \
+        apk add bash curl shadow libstdc++ procps ;;            \
+    *" debian "*|*" ubuntu "*)                                  \
+        if [ "$HAS_CURL$HAS_PGREP" != "11" ]; then              \
+            apt-get update && apt-get install -y curl procps;   \
+        fi ;;                                                   \
+    " fedora "*)                                                \
+        PKG_MGR="";                                             \
+        for m in dnf microdnf yum; do                           \
+            if command -v "$m" >/dev/null 2>&1; then            \
+                PKG_MGR="$m";                                   \
+                break;                                          \
+            fi;                                                 \
+        done;                                                   \
+        if [ -n "$PKG_MGR" ]; then                              \
+            "$PKG_MGR" install -y curl procps-ng;               \
+        else                                                    \
+            echo "${_M} WARNING: No dnf/microdnf/yum found, could not install curl procps-ng}}" 1>&2; \
+        fi ;;                                                   \
+esac;                                                           \
+#                                               \
 if [ "$UPDATE_REMOTE_UID" = "false" ]; then     \
-    echo "${_M} INFO: ${NOUPD_MSG}}}"; \
+    echo "${_M} INFO: ${NOUPD_MSG}}}";          \
     exit 0;                                     \
 fi;                                             \
 #                                               \
@@ -31,7 +55,7 @@ FIXUP_FAIL_MSG="Not attempting to resolve user UID/GID fixup. Please fix it in a
 USER_DNE_MSG="User '${HOST_USERNAME}' does not exist in container";                                         \
 #                                                                                                           \
 if [ "${HOST_USERNAME}" = "root" ]; then                                                                    \
-    echo "${_M} WARNING: ${ROOT_USER_MSG}}}" 1>&2;                                          \
+    echo "${_M} WARNING: ${ROOT_USER_MSG}}}" 1>&2;                                                          \
     exit 0;                                                                                                 \
 fi;                                                                                                         \
 if getent passwd "${HOST_USERNAME}" > /dev/null; then                                                       \
@@ -44,7 +68,7 @@ if getent passwd "${HOST_USERNAME}" > /dev/null; then                           
     if [ -n "${EXISTING_USERNAME}" ] && [ "${EXISTING_USERNAME}" != "${HOST_USERNAME}" ]; then              \
         NEW_UID=$((${HOST_UID}+1234));                                                                      \
         if getent passwd "${NEW_UID}" > /dev/null; then                                                     \
-            echo "${_M} ERROR: ${FIXUP_FAIL_MSG}}}" 1>&2;                                   \
+            echo "${_M} ERROR: ${FIXUP_FAIL_MSG}}}" 1>&2;                                                   \
             exit 1;                                                                                         \
         fi;                                                                                                 \
         echo "User '${EXISTING_USERNAME}' with ID ${HOST_UID} already exists. Moving to ${NEW_UID}";        \
@@ -76,7 +100,7 @@ if getent passwd "${HOST_USERNAME}" > /dev/null; then                           
         chown -R "${HOST_UID}:${HOST_GID}" "${USER_HOMEDIR}";                                               \
     fi;                                                                                                     \
 else                                                                                                        \
-    echo "${_M} ERROR: ${USER_DNE_MSG}}}" 1>&2;                                             \
+    echo "${_M} ERROR: ${USER_DNE_MSG}}}" 1>&2;                                                             \
     exit 1;                                                                                                 \
 fi;                                                                                                         \
 id "${HOST_USERNAME}";                                                                                      \
