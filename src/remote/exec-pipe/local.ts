@@ -15,7 +15,7 @@ import {
 } from "./remote";
 
 // Location of socket in container.
-export const SSH_AGENT_SOCK_DIR = `/tmp/vscodium-${EXTENSION_ID}-ipc`;
+export const SSH_AGENT_SOCK_DIR = `/tmp/${EXTENSION_ID}-ipc`;
 
 export function sshAgentSockPath(): string {
     return path.posix.join(SSH_AGENT_SOCK_DIR, `ssh-agent-fwd-${randomUUID()}.sock`);

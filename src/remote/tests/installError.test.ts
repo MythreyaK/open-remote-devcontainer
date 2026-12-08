@@ -11,7 +11,7 @@ describe("formatInstallError", () => {
     test("uses INSTALL_SCRIPT_ERROR lines and the EXITCODE name", () => {
         const stdout = [
             "INSTALL_SCRIPT_INFO: Install lock acquired",
-            "INSTALL_SCRIPT_ERROR: codium-daemon-monitor exited with code 1",
+            "INSTALL_SCRIPT_ERROR: open-remote-devcontainerd exited with code 1",
             "INSTALL_SCRIPT_ERROR:   SyntaxError: The requested module 'node:util' does not provide an export named 'X'",
             "EXIT[[CODIUM_ARCH:x64]]",
             "EXITCODE[[CODE:14]]",
@@ -19,7 +19,7 @@ describe("formatInstallError", () => {
 
         const msg = formatInstallError({ exit: 4, stdout, stderr: "" });
         expect(msg).toContain("SERVER_INSTALL_FAILED (exit 14)");
-        expect(msg).toContain("codium-daemon-monitor exited with code 1");
+        expect(msg).toContain("open-remote-devcontainerd exited with code 1");
         expect(msg).toContain("SyntaxError");
         // noise stays out of the error
         expect(msg).not.toContain("EXIT[[");

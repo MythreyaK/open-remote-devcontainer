@@ -130,10 +130,10 @@ function test_deps() {
 
 function kill_server_and_remove_all() {
     # shouldn't reset token
-    pgrep -f -- "codium-d[a]emon-monitor.*--daemon" | xargs -I{} -- bash -c 'kill -SIGINT -- -{} || kill -SIGINT -- {}' || true
+    pgrep -f -- "open-remote-devcontainerd.*--d[a]emon" | xargs -I{} -- bash -c 'kill -SIGINT -- -{} || kill -SIGINT -- {}' || true
     pgrep -f -- "--host [0].0.0.0 --port ${CODIUM_SERVER_LISTEN_PORT}" | xargs -I{} -- bash -c 'kill -SIGINT -- -{} || kill -SIGINT -- {}' || true
     sleep 3
-    pgrep -f -- "codium-d[a]emon-monitor.*--daemon" | xargs -I{} -- bash -c 'kill -SIGKILL -- -{} || kill -SIGKILL -- {}' || true
+    pgrep -f -- "open-remote-devcontainerd.*--d[a]emon" | xargs -I{} -- bash -c 'kill -SIGKILL -- -{} || kill -SIGKILL -- {}' || true
     pgrep -f -- "--host [0].0.0.0 --port ${CODIUM_SERVER_LISTEN_PORT}" | xargs -I{} -- bash -c 'kill -SIGKILL -- -{} || kill -SIGKILL -- {}' || true
     rm -rf "${CODIUM_SERVER_ROOT_DIR}/bin"
     rm -f "${CODIUM_SERVER_ROOT_DIR}/${CODIUM_SERVER_COMMIT}."*
@@ -209,16 +209,16 @@ function download_and_install_server() {
 
 function start_codium_server() {
     # if MAIN=1 "${CODIUM_SERVER_INSTALL_DIR}/node"                           \
-    #     --no-warnings "${CODIUM_SERVER_ROOT_DIR}/codium-daemon-monitor.ts"  \
+    #     --no-warnings "${CODIUM_SERVER_ROOT_DIR}/open-remote-devcontainerd.ts"  \
     #     --config "${CODIUM_SERVER_LAUNCH_CONFIG}"                           \
-    #     |& tee /tmp/codium-daemon-monitor-$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n').log  \
+    #     |& tee /tmp/open-remote-devcontainerd-$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n').log  \
 
     # Redirect to a file because the exec command that launches this script (from extension
     # code) needs to exit once the server is up. Monitor script can't tee/pipe as that keeps
     # this script's io open and needs to detach/daemonize. So log to a file and print that
     # on exit
     local MONITOR_OUT
-    MONITOR_OUT=$(mktemp -p "${CODIUM_SERVER_ROOT_DIR}" codium-daemon-monitor-log-XXXXXX)
+    MONITOR_OUT=$(mktemp -p "${CODIUM_SERVER_ROOT_DIR}" open-remote-devcontainerd-log-XXXXXX)
     local MONITOR_EXIT=0
 
     echo "INSTALL_SCRIPT_INFO: daemon start logfile: ${MONITOR_OUT}"
@@ -226,7 +226,7 @@ function start_codium_server() {
     # pipe config (which has the token) instead of cli to keep it out of cmdline
     printf '%s' "${CODIUM_SERVER_LAUNCH_CONFIG}"                                \
     | MAIN=1 "${CODIUM_SERVER_INSTALL_DIR}/node"                                \
-        --no-warnings "${CODIUM_SERVER_ROOT_DIR}/codium-daemon-monitor.ts"  \
+        --no-warnings "${CODIUM_SERVER_ROOT_DIR}/open-remote-devcontainerd.ts"  \
         > "${MONITOR_OUT}" 2>&1 127>&- || MONITOR_EXIT=$?
 
     if [[ ${MONITOR_EXIT} -eq 0 ]]; then
@@ -238,11 +238,11 @@ function start_codium_server() {
         rm -f "${MONITOR_OUT}" || true
 
         CODIUM_SERVER_TOKEN=$(cat "${CODIUM_SERVER_ROOT_DIR}/${CODIUM_SERVER_COMMIT}.token")
-        CODIUM_SERVER_PID=$(pgrep -f -- 'codium-daemon-monitor.*--d[a]emon' | head -n 1 || true)
+        CODIUM_SERVER_PID=$(pgrep -f -- 'open-remote-devcontainerd.*--d[a]emon' | head -n 1 || true)
         print_envs_exit "${EXIT_OK}";
         return 0;
     else
-        echo "INSTALL_SCRIPT_ERROR: codium-daemon-monitor exited with code ${MONITOR_EXIT}, saved to log ${MONITOR_OUT}"
+        echo "INSTALL_SCRIPT_ERROR: open-remote-devcontainerd exited with code ${MONITOR_EXIT}, saved to log ${MONITOR_OUT}"
         # TODO: keeping them makes it easier to check logs without relying on vscodium's
         # output window
 
@@ -276,7 +276,7 @@ function wait_lock() {
             "clobbering each other. It is safe to delete this file iff no active"   \
             "install, vscodium server, or daemon processes are running. Before"     \
             "removing this file, kill all server and daemon procs (codium-server,"  \
-            "codium-daemon-monitor) and remove *.token and *.lock files."           \
+            "open-remote-devcontainerd) and remove *.token and *.lock files."           \
         >& 127
         echo "INSTALL_SCRIPT_INFO: Install lock acquired";
     else

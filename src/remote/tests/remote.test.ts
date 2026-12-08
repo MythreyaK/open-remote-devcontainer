@@ -7,7 +7,7 @@ import * as resolver from "../resolver";
 
 import { initMocks } from "../../tests/common";
 import { SERVER_DIR } from "../../common/constants";
-import { ServerLaunchConfig } from "../codium-daemon-monitor";
+import { ServerLaunchConfig } from "../open-remote-devcontainerd";
 
 initMocks();
 

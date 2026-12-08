@@ -2,7 +2,7 @@ import * as path from "node:path";
 import * as fs from "node:fs/promises";
 
 import { ShutdownAction } from "../parser/schema";
-import { ServerLaunchConfig } from "./codium-daemon-monitor";
+import { ServerLaunchConfig } from "./open-remote-devcontainerd";
 
 export interface ScriptInstallInfo {
     port: number,
@@ -49,7 +49,7 @@ export function updateScript(script: string, info: ScriptInstallInfo, debug: boo
 }
 
 export const INSTALL_SCRIPT_LOCATION: string = path.join(__dirname, "installServer.sh");
-export const MONITOR_SCRIPT_LOCATION: string = path.join(__dirname, "codium-daemon-monitor.ts");
+export const MONITOR_SCRIPT_LOCATION: string = path.join(__dirname, "open-remote-devcontainerd.ts");
 
 export async function generateInstallScript(info: ScriptInstallInfo, debug: boolean = false) {
     const script = await fs.readFile(INSTALL_SCRIPT_LOCATION, { encoding: "utf-8" });

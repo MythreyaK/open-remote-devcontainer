@@ -756,8 +756,8 @@ export class ContainerState {
                 "bash",
                 "-c",
                 `mkdir -p ${serverDir}`
-                + ` && cat > ${serverDir}/codium-daemon-monitor.ts-$$` // cash money $$
-                + ` && mv ${serverDir}/codium-daemon-monitor.ts-$$ ${serverDir}/codium-daemon-monitor.ts`,
+                + ` && cat > ${serverDir}/open-remote-devcontainerd.ts-$$` // cash money $$
+                + ` && mv ${serverDir}/open-remote-devcontainerd.ts-$$ ${serverDir}/open-remote-devcontainerd.ts`,
             ],
             {
                 cwd: this.workspaceFolder,

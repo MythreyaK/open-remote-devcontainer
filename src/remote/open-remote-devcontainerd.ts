@@ -30,7 +30,7 @@ export interface ServerLaunchConfig {
 };
 
 export const MAX_RETRY = 3;
-export const DAEMON_NAME = "codium-daemon-monitor";
+export const DAEMON_NAME = "open-remote-devcontainerd";
 
 export async function main(opts: { daemon: boolean, config: ServerLaunchConfig }): Promise<number> {
     if (opts.daemon) {

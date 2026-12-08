@@ -289,7 +289,7 @@ describe.skipIf(!SETTINGS.dockerPath)("integration: lifecycle: img-basic", async
         expect(oldPids.length).toBeGreaterThan(0);
 
         // SIGKILL only the daemon (not its group) so that the server keeps running and daemon.lock is released
-        await container.engineExec(["bash", "-c", "pkill -9 -f -- 'codium-daemon-monitor.*--d[a]emon'"]);
+        await container.engineExec(["bash", "-c", "pkill -9 -f -- 'open-remote-devcontainerd.*--d[a]emon'"]);
 
         const { port, result } = await container.installServer();
         expect(result.exit).eq(0);
@@ -313,7 +313,7 @@ describe.skipIf(!SETTINGS.dockerPath)("integration: lifecycle: img-basic", async
         const commit = TEST_CODIUM_INFO.commit;
 
         // tear down the running tree so both installs race to start a fresh one
-        await container.engineExec(["bash", "-c", "pgrep -f -- 'codium-daemon-monitor.*--d[a]emon' | xargs -I{} kill -9 -- -{} 2>/dev/null || true"]);
+        await container.engineExec(["bash", "-c", "pgrep -f -- 'open-remote-devcontainerd.*--d[a]emon' | xargs -I{} kill -9 -- -{} 2>/dev/null || true"]);
         await container.engineExec(["bash", "-c", `pgrep -f -- '--[h]ost 0.0.0.0 --port ${DEVCONTAINER_SERVER_LISTEN_PORT}' | xargs -I{} kill -9 {} 2>/dev/null || true`]);
         await container.engineExec(["bash", "-c", `rm -f \${HOME}/${SERVER_DIR}/${commit}.token`]);
 
@@ -341,7 +341,7 @@ describe.skipIf(!SETTINGS.dockerPath)("integration: lifecycle: img-basic", async
             expect(result.exit).eq(0);
         }
 
-        const daemons = await container.engineExec(["bash", "-c", "pgrep -c -f -- 'codium-daemon-monitor.*--d[a]emon' || true"]);
+        const daemons = await container.engineExec(["bash", "-c", "pgrep -c -f -- 'open-remote-devcontainerd.*--d[a]emon' || true"]);
         expect(daemons.stdout.trim()).eq("1");
 
         // install lock should serialize the install, meaning only one wins and the other should
