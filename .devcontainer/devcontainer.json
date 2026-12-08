@@ -1,0 +1,13 @@
+{
+  "name": "open-dev-containers",
+
+  "build": {
+    "dockerfile": "Dockerfile",
+  },
+
+  "remoteUser": "node",
+
+  "postCreateCommand": "git config --global --add safe.directory \"${containerWorkspaceFolder}\"",
+
+  "postAttachCommand": "printf '🐳 much meta, such wow\\n\\n'",
+}
