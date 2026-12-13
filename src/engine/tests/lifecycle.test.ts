@@ -9,7 +9,8 @@ import { getWorkspaceId } from "../../extension/workspace";
 import { generateEnvfile, getProcInjectedEnv } from "../lifecycle";
 import { sanityCheck, withDefaults } from "./common";
 import { mergePaths } from "../mergePaths";
-import { CONTAINER_CONFIG_VERSION, SERVER_DIR } from "../../common/constants";
+import { CONTAINER_CONFIG_VERSION } from "../../common/constants";
+import { getEnvFilePath } from "../../remote/runtime";
 
 import { initMocks } from "../../tests/common";
 
@@ -378,7 +379,7 @@ describe("exec args", () => {
     const localWsf = "/tmp/dir";
     const cfgPath = "/tmp/dir/.devcontainer/devcontainer.json";
 
-    const envWrapper = `sh -c exec sh "\${HOME}/${SERVER_DIR}/.env.sh" "$@" sh`;
+    const envWrapper = `sh -c exec sh "${getEnvFilePath()}" "$@" sh`;
 
     test("withRemoteEnv=true uses env wrapper script (no values in args)", () => {
         const cfg = withDefaults({

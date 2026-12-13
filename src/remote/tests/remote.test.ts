@@ -1,4 +1,5 @@
 import { Uri } from "vscode";
+import path from "node:path";
 import * as fs from "node:fs/promises";
 import { describe, expect, test } from "vitest";
 
@@ -7,7 +8,8 @@ import * as resolver from "../resolver";
 
 import { initMocks } from "../../tests/common";
 import { SERVER_DIR } from "../../common/constants";
-import { ServerLaunchConfig } from "../open-remote-devcontainerd";
+import { ServerLaunchConfig, getPaths as getDaemonPaths } from "../open-remote-devcontainerd";
+import { LINUX_CONTAINER_RUNTIME_DIR, getConnectionTokenPath, getEnvFilePath } from "../runtime";
 
 initMocks();
 
@@ -25,6 +27,14 @@ function filterNumbers(str: string) {
     // this operates on hex-strings, so spread is fine
     // eslint-disable-next-line @typescript-eslint/no-misused-spread
     return [...str].filter(c => (c < "0" || c > "9")).join("");
+}
+
+// drop bash commented lines
+function dropComments(script: string) {
+    return script
+        .split("\n")
+        .filter(l => !l.trimStart().startsWith("#"))
+        .join("\n");
 }
 
 function toAuthority(str: string) {
@@ -146,6 +156,7 @@ describe("Install script", () => {
             serverDir: `/home/user/${SERVER_DIR}`,
             forceReinstall: false,
             shutdownAction: "none",
+            runtimeDir: LINUX_CONTAINER_RUNTIME_DIR,
         };
         const config: ServerLaunchConfig = {
             host: "0.0.0.0",
@@ -155,6 +166,7 @@ describe("Install script", () => {
             extensions: info.extensions,
             connectionToken: info.connectionToken,
             shutdownAction: info.shutdownAction,
+            runtimeDir: LINUX_CONTAINER_RUNTIME_DIR,
         };
 
         const script = await fs.readFile(install.INSTALL_SCRIPT_LOCATION, { encoding: "utf-8" });
@@ -170,7 +182,11 @@ describe("Install script", () => {
         expect(updatedScript).toContain("CODIUM_SERVER_LISTEN_PORT='6543'");
         expect(updatedScript).toContain("CODIUM_FORCE_REINSTALL_SERVER='false'");
         expect(updatedScript).toContain("CODIUM_SHUTDOWN_ACTION='none'");
+        expect(updatedScript).toContain(`CODIUM_SERVER_RUNTIME_DIR='${LINUX_CONTAINER_RUNTIME_DIR}'`);
         expect(updatedScript).not.toContain("--install-extension");
+
+        // a misspelled placeholder (script vs updateScript) would stay in as-is
+        expect(dropComments(updatedScript)).not.toContain("CODIUM_INJECT_");
 
         // await fs.writeFile("out.sh", updatedScript, { encoding: 'utf-8', mode: 0o700 });
     });
@@ -186,6 +202,7 @@ describe("Install script", () => {
             serverDir: `/home/user/${SERVER_DIR}`,
             forceReinstall: false,
             shutdownAction: "stopContainer",
+            runtimeDir: LINUX_CONTAINER_RUNTIME_DIR,
         };
         const config: ServerLaunchConfig = {
             host: "0.0.0.0",
@@ -195,6 +212,7 @@ describe("Install script", () => {
             extensions: info.extensions,
             connectionToken: info.connectionToken,
             shutdownAction: info.shutdownAction,
+            runtimeDir: LINUX_CONTAINER_RUNTIME_DIR,
         };
 
         const script = await fs.readFile(install.INSTALL_SCRIPT_LOCATION, { encoding: "utf-8" });
@@ -209,8 +227,67 @@ describe("Install script", () => {
         expect(updatedScript).toContain("CODIUM_SERVER_LISTEN_PORT='6543'");
         expect(updatedScript).toContain("CODIUM_FORCE_REINSTALL_SERVER='false'");
         expect(updatedScript).toContain("CODIUM_SHUTDOWN_ACTION='stopContainer'");
+        expect(updatedScript).toContain(`CODIUM_SERVER_RUNTIME_DIR='${LINUX_CONTAINER_RUNTIME_DIR}'`);
         expect(updatedScript).not.toContain("--install-extension");
 
+        expect(dropComments(updatedScript)).not.toContain("CODIUM_INJECT_");
+
         // await fs.writeFile("out.sh", updatedScript, { encoding: 'utf-8', mode: 0o700 });
+    });
+});
+
+// 3 places use the paths, because daemon can't import runtime.ts as it's standalone, and
+// `installServer.sh` can't use it either because it's a shell script
+// so this fancypants test makes sure they're in sync
+describe("runtime paths in {extension, daemon, install script} are in sync", () => {
+    const commit = "idkmansomehex";
+    const daemonPaths = getDaemonPaths({
+        host: "0.0.0.0",
+        port: "6543",
+        serverDir: `/home/rick/${SERVER_DIR}`,
+        serverCommit: commit,
+        extensions: [],
+        connectionToken: "0x6451773477395767586351",
+        shutdownAction: "none",
+        runtimeDir: LINUX_CONTAINER_RUNTIME_DIR,
+    });
+
+    const resolveScriptPath = (strn: string) => strn
+        .replace("${CODIUM_SERVER_RUNTIME_DIR}", LINUX_CONTAINER_RUNTIME_DIR)
+        .replace("${CODIUM_SERVER_COMMIT}", commit);
+
+    test("token path: extension === daemon", () => {
+        expect(daemonPaths.tokenFile).eq(getConnectionTokenPath(commit));
+    });
+
+    test("token and log paths: install script === daemon", async () => {
+        const script = await fs.readFile(install.INSTALL_SCRIPT_LOCATION, { encoding: "utf-8" });
+
+        const tokenExpr = "${CODIUM_SERVER_RUNTIME_DIR}/${CODIUM_SERVER_COMMIT}.token";
+        const logExpr = "${CODIUM_SERVER_RUNTIME_DIR}/${CODIUM_SERVER_COMMIT}.log";
+        expect(script).toContain(`"${tokenExpr}"`);
+        expect(script).toContain(`"${logExpr}"`);
+
+        expect(resolveScriptPath(tokenExpr)).eq(daemonPaths.tokenFile);
+        expect(resolveScriptPath(logExpr)).eq(daemonPaths.logFile);
+    });
+
+    test("all daemon's files are in the runtime dir", () => {
+        // daemon's files = token, log, daemon.lock
+        for (const p of [daemonPaths.tokenFile, daemonPaths.logFile, daemonPaths.daemonLock]) {
+            expect(path.posix.dirname(p), p).eq(LINUX_CONTAINER_RUNTIME_DIR);
+        }
+    });
+
+    test("env file is in the runtime dir", () => {
+        expect(path.posix.dirname(getEnvFilePath())).eq(LINUX_CONTAINER_RUNTIME_DIR);
+    });
+
+    // eh, dumbahh test, but lets keep it
+    test("install script: no files in the shared server dir", async () => {
+        const script = await fs.readFile(install.INSTALL_SCRIPT_LOCATION, { encoding: "utf-8" });
+        expect(script).not.toContain("${CODIUM_SERVER_ROOT_DIR}/${CODIUM_SERVER_COMMIT}.token");
+        expect(script).not.toContain("${CODIUM_SERVER_ROOT_DIR}/${CODIUM_SERVER_COMMIT}.log");
+        expect(script).not.toContain("${CODIUM_SERVER_ROOT_DIR}/daemon.lock");
     });
 });

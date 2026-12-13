@@ -4,8 +4,9 @@ import * as crypto from "node:crypto";
 import * as schema from "../parser/schema";
 import { ConfigError, InternalError } from "../extension/error";
 import { HostUserInfo } from "../common/utils";
-import { getExtensionId, CONTAINER_CONFIG_VERSION, CONTAINER_NAME_PREFIX, EXTENSION_ID, SERVER_DIR } from "../common/constants";
+import { getExtensionId, CONTAINER_CONFIG_VERSION, CONTAINER_NAME_PREFIX, EXTENSION_ID } from "../common/constants";
 import { getWorkspaceId } from "../extension/workspace";
+import { getEnvFilePath } from "../remote/runtime";
 
 const USERNS_CONFLICT_FLAGS = ["--userns", "--uidmap", "--gidmap"];
 
@@ -349,9 +350,8 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
             (tty ? "-t" : ""),
             (interactive ? "-i" : ""),
             containerId,
-            // ${HOME} is expanded in the container for the -u user, same as in writeEnvfile, so this
-            // works before the env probe. "sh" fills $0, the command after it lands in "$@"
-            ...(withRemoteEnv ? ["sh", "-c", `exec sh "\${HOME}/${SERVER_DIR}/.env.sh" "$@"`, "sh"] : []),
+            // "sh" fills $0, the command after it lands in "$@"
+            ...(withRemoteEnv ? ["sh", "-c", `exec sh "${getEnvFilePath()}" "$@"`, "sh"] : []),
             // ...(withRemoteEnv ? this.getUnsetRemoteEnvArgs() : []),
         ].filter(Boolean);
     }

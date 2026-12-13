@@ -14,6 +14,7 @@ CODIUM_SERVER_VERSION='CODIUM_INJECT_SERVER_VERSION'
 CODIUM_SERVER_ROOT_DIR='CODIUM_INJECT_SERVER_ROOT_DIR'
 CODIUM_SERVER_LAUNCH_CONFIG='CODIUM_INJECT_SERVER_LAUNCH_CONFIG'
 CODIUM_SERVER_LISTEN_PORT='CODIUM_INJECT_SERVER_LISTEN_PORT'
+CODIUM_SERVER_RUNTIME_DIR='CODIUM_INJECT_SERVER_RUNTIME_DIR'
 CODIUM_FORCE_REINSTALL_SERVER='CODIUM_INJECT_FORCE_REINSTALL_SERVER'
 CODIUM_SHUTDOWN_ACTION='CODIUM_INJECT_SHUTDOWN_ACTION'
 
@@ -128,6 +129,28 @@ function test_deps() {
     fi
 }
 
+# mainly a way to prevent $HOME mounted from the host causing problems, as in that case,
+# containers share the default server dir `~/.vscodium-devcontainer`, which is probably
+# fine-ish ...? vscode shouldn't share the extension dirs apparently.
+# Anyway, lock files, logs, and daemon.lock and are runtime state and shouldn't be shared,
+# so store them in /tmp. `ensure_runtime_dir` runs on restart too, in case it's real tmpfs
+function ensure_runtime_dir() {
+    local MKDIR_ERR
+    if ! MKDIR_ERR=$(mkdir -p "${CODIUM_SERVER_RUNTIME_DIR}" 2>&1); then
+        echo "INSTALL_SCRIPT_ERROR: Could not create '${CODIUM_SERVER_RUNTIME_DIR}' directory: ${MKDIR_ERR}";
+        print_envs_exit "${SERVER_INSTALL_FAILED}";
+    fi
+
+    # saanity check mainly, e.g., remoteUser changed without a rebuild
+    if [[ ! -w "${CODIUM_SERVER_RUNTIME_DIR}" ]]; then
+        echo "INSTALL_SCRIPT_ERROR: '${CODIUM_SERVER_RUNTIME_DIR}' is not writable (created by another user?)";
+        print_envs_exit "${SERVER_INSTALL_FAILED}";
+    fi
+
+    # TODO: umask is set in lifecycle.ts writeEnvfile ... should we add a sanity here too?
+    # chmod (-R?) 700 "${CODIUM_SERVER_RUNTIME_DIR}"
+}
+
 function kill_server_and_remove_all() {
     # shouldn't reset token
     pgrep -f -- "open-remote-devcontainerd.*--d[a]emon" | xargs -I{} -- bash -c 'kill -SIGINT -- -{} || kill -SIGINT -- {}' || true
@@ -136,7 +159,7 @@ function kill_server_and_remove_all() {
     pgrep -f -- "open-remote-devcontainerd.*--d[a]emon" | xargs -I{} -- bash -c 'kill -SIGKILL -- -{} || kill -SIGKILL -- {}' || true
     pgrep -f -- "--host [0].0.0.0 --port ${CODIUM_SERVER_LISTEN_PORT}" | xargs -I{} -- bash -c 'kill -SIGKILL -- -{} || kill -SIGKILL -- {}' || true
     rm -rf "${CODIUM_SERVER_ROOT_DIR}/bin"
-    rm -f "${CODIUM_SERVER_ROOT_DIR}/${CODIUM_SERVER_COMMIT}."*
+    rm -f "${CODIUM_SERVER_RUNTIME_DIR}/${CODIUM_SERVER_COMMIT}."*
 }
 
 function download_server() {
@@ -177,7 +200,7 @@ function download_and_install_server() {
         return 0;
     else
         echo "INSTALL_SCRIPT_INFO: Cleaning up old *.token, *.pid, *.log files and partial installs if present"
-        rm -f "${CODIUM_SERVER_ROOT_DIR}/${CODIUM_SERVER_COMMIT}."*
+        rm -f "${CODIUM_SERVER_RUNTIME_DIR}/${CODIUM_SERVER_COMMIT}."*
         rm -rf "${CODIUM_SERVER_INSTALL_DIR}"
     fi
 
@@ -218,7 +241,7 @@ function start_codium_server() {
     # this script's io open and needs to detach/daemonize. So log to a file and print that
     # on exit
     local MONITOR_OUT
-    MONITOR_OUT=$(mktemp -p "${CODIUM_SERVER_ROOT_DIR}" open-remote-devcontainerd-log-XXXXXX)
+    MONITOR_OUT=$(mktemp -p "${CODIUM_SERVER_RUNTIME_DIR}" open-remote-devcontainerd-log-XXXXXX)
     local MONITOR_EXIT=0
 
     echo "INSTALL_SCRIPT_INFO: daemon start logfile: ${MONITOR_OUT}"
@@ -237,7 +260,7 @@ function start_codium_server() {
         # mv "${MONITOR_OUT}" "${MONITOR_OUT}-old.log" || true
         rm -f "${MONITOR_OUT}" || true
 
-        CODIUM_SERVER_TOKEN=$(cat "${CODIUM_SERVER_ROOT_DIR}/${CODIUM_SERVER_COMMIT}.token")
+        CODIUM_SERVER_TOKEN=$(cat "${CODIUM_SERVER_RUNTIME_DIR}/${CODIUM_SERVER_COMMIT}.token")
         CODIUM_SERVER_PID=$(pgrep -f -- 'open-remote-devcontainerd.*--d[a]emon' | head -n 1 || true)
         print_envs_exit "${EXIT_OK}";
         return 0;
@@ -249,7 +272,7 @@ function start_codium_server() {
         # Prepend INSTALL_SCRIPT_ERROR so the ts/extension side can regex-match all lines from this file
         # we might not have a log, so don't fail attempting to print the log
         sed '/^INSTALL_SCRIPT_/!s|^|INSTALL_SCRIPT_ERROR: |' "${MONITOR_OUT}" || true
-        tail -n 100 "${CODIUM_SERVER_ROOT_DIR}/${CODIUM_SERVER_COMMIT}.log" \
+        tail -n 100 "${CODIUM_SERVER_RUNTIME_DIR}/${CODIUM_SERVER_COMMIT}.log" \
            | sed '/^INSTALL_SCRIPT_/!s|^|INSTALL_SCRIPT_ERROR: |'           \
            || true
 
@@ -292,6 +315,7 @@ function wait_lock() {
 
 test_deps
 inspect_conatiner_platform
+ensure_runtime_dir
 wait_lock
 download_and_install_server
 start_codium_server

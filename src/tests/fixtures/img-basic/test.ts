@@ -10,6 +10,7 @@ import * as consts from "../../../common/constants";
 
 import { run } from "../../../common/cmd";
 import { SshAgentRelay } from "../../../remote/exec-pipe/local";
+import { LINUX_CONTAINER_RUNTIME_DIR, getConnectionTokenPath, getEnvFilePath } from "../../../remote/runtime";
 import { getWorkspaceId } from "../../../extension/workspace";
 import { ContainerConfig } from "../../../engine/container";
 import { consume, parseEnv } from "../../../common/utils";
@@ -77,7 +78,7 @@ describe.skipIf(!SETTINGS.dockerPath)("integration: lifecycle: img-basic", async
                 container.getContainerName(),
                 "sh",
                 "-c",
-                `stat \${HOME}/${SERVER_DIR}/.env.sh`,
+                `stat ${getEnvFilePath()}`,
             ],
             { cwd: localWsf },
         );
@@ -238,6 +239,7 @@ describe.skipIf(!SETTINGS.dockerPath)("integration: lifecycle: img-basic", async
         // in-code anymore
 
         const commit = TEST_CODIUM_INFO.commit;
+        const tokenPath = getConnectionTokenPath(commit);
         const prevToken = await container.getConnectionToken();
 
         const oldProcs = await container.engineExec(["bash", "-c", `pgrep -f -- '--port ${DEVCONTAINER_SERVER_LISTEN_PORT}' || true`]);
@@ -250,7 +252,7 @@ describe.skipIf(!SETTINGS.dockerPath)("integration: lifecycle: img-basic", async
         const inodeBefore = await nodeInode();
         expect(inodeBefore.length).toBeGreaterThan(0);
 
-        await container.engineExec(["bash", "-c", `rm -f \${HOME}/${SERVER_DIR}/${commit}.token`]);
+        await container.engineExec(["bash", "-c", `rm -f ${tokenPath}`]);
 
         const { port, result } = await container.installServer();
         expect(result.exit).eq(0);
@@ -273,10 +275,10 @@ describe.skipIf(!SETTINGS.dockerPath)("integration: lifecycle: img-basic", async
         }
 
         // daemon holds daemon.lock for its lifetime, so a non-blocking flock must fail
-        const lockCheck = await container.engineExec(["bash", "-c", `flock -n \${HOME}/${SERVER_DIR}/daemon.lock -c true`]);
+        const lockCheck = await container.engineExec(["bash", "-c", `flock -n ${LINUX_CONTAINER_RUNTIME_DIR}/daemon.lock -c true`]);
         expect(lockCheck.exit).not.eq(0);
 
-        const tokenFile = await container.engineExec(["bash", "-c", `cat \${HOME}/${SERVER_DIR}/${commit}.token`]);
+        const tokenFile = await container.engineExec(["bash", "-c", `cat ${tokenPath}`]);
         expect(tokenFile.exit).eq(0);
         expect(tokenFile.stdout.trim()).eq(token);
     }, getTestTimeout(15));
@@ -305,17 +307,18 @@ describe.skipIf(!SETTINGS.dockerPath)("integration: lifecycle: img-basic", async
         }
 
         // new daemon holds the lock
-        const lockCheck = await container.engineExec(["bash", "-c", `flock -n \${HOME}/${SERVER_DIR}/daemon.lock -c true`]);
+        const lockCheck = await container.engineExec(["bash", "-c", `flock -n ${LINUX_CONTAINER_RUNTIME_DIR}/daemon.lock -c true`]);
         expect(lockCheck.exit).not.eq(0);
     }, getTestTimeout(30));
 
     test("server install: parallel installs start exactly one daemon", async () => {
         const commit = TEST_CODIUM_INFO.commit;
+        const tokenPath = getConnectionTokenPath(commit);
 
         // tear down the running tree so both installs race to start a fresh one
         await container.engineExec(["bash", "-c", "pgrep -f -- 'open-remote-devcontainerd.*--d[a]emon' | xargs -I{} kill -9 -- -{} 2>/dev/null || true"]);
         await container.engineExec(["bash", "-c", `pgrep -f -- '--[h]ost 0.0.0.0 --port ${DEVCONTAINER_SERVER_LISTEN_PORT}' | xargs -I{} kill -9 {} 2>/dev/null || true`]);
-        await container.engineExec(["bash", "-c", `rm -f \${HOME}/${SERVER_DIR}/${commit}.token`]);
+        await container.engineExec(["bash", "-c", `rm -f ${tokenPath}`]);
 
         // all procs we start have .vscodium-server in the cmdline
         // '[s]earch' square-bracket trick to prevent pgrep seppuku

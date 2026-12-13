@@ -14,6 +14,7 @@ export interface ScriptInstallInfo {
     serverCommit: string,
     forceReinstall: boolean,
     shutdownAction: ShutdownAction,
+    runtimeDir: string,
 }
 
 export function updateScript(script: string, info: ScriptInstallInfo, debug: boolean = false): string {
@@ -31,6 +32,7 @@ export function updateScript(script: string, info: ScriptInstallInfo, debug: boo
         extensions: info.extensions,
         connectionToken: info.connectionToken,
         shutdownAction: info.shutdownAction,
+        runtimeDir: info.runtimeDir,
     };
 
     const hexConfig = Buffer.from(JSON.stringify(config), "utf-8").toString("hex");
@@ -43,7 +45,8 @@ export function updateScript(script: string, info: ScriptInstallInfo, debug: boo
         .replaceAll("CODIUM_INJECT_SERVER_LAUNCH_CONFIG", hexConfig)
         .replaceAll("CODIUM_INJECT_SERVER_LISTEN_PORT", info.port.toString())
         .replaceAll("CODIUM_INJECT_FORCE_REINSTALL_SERVER", info.forceReinstall ? "true" : "false")
-        .replaceAll("CODIUM_INJECT_SHUTDOWN_ACTION", info.shutdownAction);
+        .replaceAll("CODIUM_INJECT_SHUTDOWN_ACTION", info.shutdownAction)
+        .replaceAll("CODIUM_INJECT_SERVER_RUNTIME_DIR", info.runtimeDir);
 
     return scriptCopy;
 }
