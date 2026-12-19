@@ -168,8 +168,7 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
         // /workspaces/${localWorkspaceFolderBasename}. ${containerWorkspaceFolder} is defined
         // by these, so it can't be used in them
         if ((cfg.workspaceMount && cfg.workspaceMount.includes("${containerWorkspaceFolder"))
-          || (cfg.workspaceFolder && cfg.workspaceFolder.includes("${containerWorkspaceFolder"))
-        ) {
+          || (cfg.workspaceFolder && cfg.workspaceFolder.includes("${containerWorkspaceFolder"))) {
             // This precondition should've been checked in schema parsing
             throw new InternalError("Circular reference: workspaceFolder and workspaceMount cannot use '${containerWorkspaceFolder[Basename]}'");
         }
@@ -844,15 +843,15 @@ export function interpolateEnv(envStr: string, procEnv: NodeJS.ProcessEnv, envHo
  *
  * TODO: but would be nice to support most common ones
  */
-type MountOpt
-    = | { kind: MountOptKind.NoCopy }
-      | { kind: MountOptKind.Readonly }
-      | { kind: MountOptKind.ReadWrite }
-      | { kind: MountOptKind.Overlay }
-      | { kind: MountOptKind.Relabel, value: "z" | "Z" }
-      | { kind: MountOptKind.Consistency, value: string }
-      | { kind: MountOptKind.BindPropagation, value: string }
-      | { kind: MountOptKind.Other, value: string };
+type MountOpt =
+  | { kind: MountOptKind.NoCopy }
+  | { kind: MountOptKind.Readonly }
+  | { kind: MountOptKind.ReadWrite }
+  | { kind: MountOptKind.Overlay }
+  | { kind: MountOptKind.Relabel, value: "z" | "Z" }
+  | { kind: MountOptKind.Consistency, value: string }
+  | { kind: MountOptKind.BindPropagation, value: string }
+  | { kind: MountOptKind.Other, value: string };
 
 const PROPAGATION = ["shared", "rshared", "slave", "rslave", "private", "rprivate"];
 const CONSISTENCY = ["consistent", "cached", "delegated"];

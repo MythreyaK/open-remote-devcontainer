@@ -191,7 +191,8 @@ function onOpenNotify(_: string) {
 
     vscode.window.showInformationMessage(
         "devcontainer configuration detected. Open in devcontainer?",
-        ...Object.values(OpenOpts)).then((opt) => {
+        ...Object.values(OpenOpts),
+    ).then((opt) => {
         if (opt === OpenOpts.Yes) {
             vscode.commands.executeCommand(cmds.getCmd("openRemote"));
         }

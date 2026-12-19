@@ -63,6 +63,12 @@ export default tseslint.config(
                 multiline: { delimiter: "comma", requireLast: true },
                 singleline: { delimiter: "comma" },
             }],
+            "@stylistic/list-style": ["error", {
+                overrides: {
+                    ArrayExpression: "off",
+                    CallExpression: "off"
+                }
+            }],
         }
     }
 );

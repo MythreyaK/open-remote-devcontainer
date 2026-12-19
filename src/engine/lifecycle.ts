@@ -543,7 +543,8 @@ export class ContainerState {
                 "inspect",
                 identifier,
                 ...jsonFormat,
-            ], { cwd: this.workspaceFolder },
+            ],
+            { cwd: this.workspaceFolder },
         );
 
         if (res.exit !== 0) {
@@ -562,7 +563,8 @@ export class ContainerState {
                 "inspect",
                 identifier,
                 ...jsonFormat,
-            ], { cwd: this.workspaceFolder },
+            ],
+            { cwd: this.workspaceFolder },
         );
 
         if (res.exit !== 0) {
@@ -581,7 +583,8 @@ export class ContainerState {
                 "inspect",
                 identifier,
                 ...jsonFormat,
-            ], { cwd: this.workspaceFolder },
+            ],
+            { cwd: this.workspaceFolder },
         );
 
         if (res.exit !== 0) {
@@ -635,7 +638,8 @@ export class ContainerState {
                     ],
                     remoteUser: remoteUser,
                 }),
-            ], { cwd: this.workspaceFolder },
+            ],
+            { cwd: this.workspaceFolder },
         );
 
         if (createRes.exit !== 0) {
@@ -660,7 +664,9 @@ export class ContainerState {
                 ...this.cc.getUserEnvProbeArgs(),
                 "-c",
                 "env -0",
-            ], { cwd: this.workspaceFolder });
+            ],
+            { cwd: this.workspaceFolder },
+        );
 
         if (out.exit === 0) {
             const containerEnvs: Record<string, string> = parseEnv(out.stdout);
@@ -677,7 +683,8 @@ export class ContainerState {
                 "inspect",
                 name,
                 ...jsonFormat,
-            ], { cwd: this.workspaceFolder },
+            ],
+            { cwd: this.workspaceFolder },
         );
     }
 
@@ -710,7 +717,8 @@ export class ContainerState {
                 ...this.cmd,
                 ...this.cc.getExecArgs(this.getContainerName(), this.remoteEnvProbe),
                 ...cmdArgs,
-            ], { cwd: this.workspaceFolder },
+            ],
+            { cwd: this.workspaceFolder },
         );
     }
 
