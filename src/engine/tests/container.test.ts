@@ -6,7 +6,7 @@ import { describe, expect, test } from "vitest";
 import * as schema from "../../parser/schema";
 import { getWorkspaceId } from "../../extension/workspace";
 import { CONTAINER_CONFIG_VERSION, CONTAINER_NAME_PREFIX, EXTENSION_ID, getExtensionId } from "../../common/constants";
-import { ContainerConfig, interpolateVars, interpolateLocal, interpolateContainer, _getNameHashId } from "../container";
+import { ContainerConfig, interpolateVars, interpolateEnv, interpolateLocal, interpolateContainer, _getNameHashId } from "../container";
 
 import { sanityCheck, withDefaults } from "./common";
 import { initMocks } from "../../tests/common";
@@ -371,5 +371,29 @@ describe("container and image names uniqueness", () => {
         const orig = CONTAINER_CONFIG_VERSION.version;
         expect(_getNameHashId(wsf, orig + 1)).not.eq(before);
         expect(_getNameHashId(wsf, orig - 1)).not.eq(before);
+    });
+});
+
+describe("interpolation keeps `$` sequences in values", () => {
+    // replaceAll with a string replacement interprets $$, $&, $`, $' in it: values must come through as-is
+    // same list as the replaceAll and install script tests
+    const values = [
+        "/home/pay$$day", "/home/a$&b", "/home/x$`y", "/home/x$'y", "/home/plain$dollar",
+        "/home/o'brien", "/home/a\"b", "/home/a\\b", "/home/a\nb", "/home/with space",
+        "/home/$(id)", "/home/`id`",
+    ];
+
+    test("interpolateVars: workspace paths", () => {
+        for (const v of values) {
+            expect(interpolateVars("${localWorkspaceFolder}/x", v, "/workspaces/w"), v).eq(`${v}/x`);
+            expect(interpolateVars("${containerWorkspaceFolder}/x", "/l", v), v).eq(`${v}/x`);
+        }
+    });
+
+    test("interpolateEnv: env values and defaults", () => {
+        for (const v of values) {
+            expect(interpolateEnv("pre-${localEnv:V}-post", { V: v }, "localEnv"), v).eq(`pre-${v}-post`);
+            expect(interpolateEnv("${localEnv:UNSET:" + v + "}", {}, "localEnv"), v).eq(v);
+        }
     });
 });

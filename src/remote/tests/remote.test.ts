@@ -291,3 +291,21 @@ describe("runtime paths in {extension, daemon, install script} are in sync", () 
         expect(script).not.toContain("${CODIUM_SERVER_ROOT_DIR}/daemon.lock");
     });
 });
+
+describe("install script: literal placeholders are unquoted (updateScript shell-escapes them)", () => {
+    // in the clanker I trust, for these tests
+    // seems to be correct
+    // the round trip through a real shell in a container is in `installServer.engine.test.ts`
+
+    const names = ["SERVER_COMMIT", "SERVER_VERSION", "SERVER_ROOT_DIR", "SERVER_LAUNCH_CONFIG",
+        "SERVER_LISTEN_PORT", "SERVER_RUNTIME_DIR", "FORCE_REINSTALL_SERVER", "SHUTDOWN_ACTION"];
+
+    test("the template leaves the literal placeholders unquoted (updateScript shell-escapes them)", async () => {
+        const script = await fs.readFile(install.INSTALL_SCRIPT_LOCATION, { encoding: "utf-8" });
+        for (const name of names) {
+            expect(script, name).toMatch(new RegExp(`^CODIUM_${name}=CODIUM_INJECT_${name}$`, "m"));
+        }
+        // the download URL stays as quoted `"`: the shell expands ${CODIUM_OS_PLATFORM} and ${CODIUM_ARCH} in it
+        expect(script).toContain('CODIUM_DOWNLOAD_URL="CODIUM_INJECT_DOWNLOAD_URL"');
+    });
+});

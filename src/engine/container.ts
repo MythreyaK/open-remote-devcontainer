@@ -847,11 +847,12 @@ export function interpolateVars(val: string, localWorkspace: string, remoteWorks
     const localWorkspaceBasename = path.parse(localWorkspace).base;
     const remoteWorkspaceBasename = path.parse(remoteWorkspace).base;
 
+    // fun js footgun! check changes in commit `1ba17ed` and `utils.test.ts` for info
     return val
-        .replaceAll("${localWorkspaceFolder}", localWorkspace)
-        .replaceAll("${containerWorkspaceFolder}", remoteWorkspace)
-        .replaceAll("${localWorkspaceFolderBasename}", localWorkspaceBasename)
-        .replaceAll("${containerWorkspaceFolderBasename}", remoteWorkspaceBasename);
+        .replaceAll("${localWorkspaceFolder}", () => localWorkspace)
+        .replaceAll("${containerWorkspaceFolder}", () => remoteWorkspace)
+        .replaceAll("${localWorkspaceFolderBasename}", () => localWorkspaceBasename)
+        .replaceAll("${containerWorkspaceFolderBasename}", () => remoteWorkspaceBasename);
 }
 
 export function interpolateEnv(envStr: string, procEnv: NodeJS.ProcessEnv, envHook: "localEnv" | "containerEnv") {
@@ -863,11 +864,12 @@ export function interpolateEnv(envStr: string, procEnv: NodeJS.ProcessEnv, envHo
         const [varName, defaultValue, ...rest] = match[1].split(":");
 
         if (varName in procEnv) {
-            ret = ret.replaceAll(match[0], procEnv[varName] ?? "");
+            const envValue = procEnv[varName] ?? "";
+            ret = ret.replaceAll(match[0], () => envValue);
         }
         else {
             const varValue = [defaultValue, ...rest].join(":");
-            ret = ret.replaceAll(match[0], varValue);
+            ret = ret.replaceAll(match[0], () => varValue);
         }
     }
     return ret;

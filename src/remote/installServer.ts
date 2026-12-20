@@ -3,6 +3,7 @@ import * as fs from "node:fs/promises";
 
 import { ShutdownAction } from "../parser/schema";
 import { ServerLaunchConfig } from "./open-remote-devcontainerd";
+import { shellEscape } from "../common/utils";
 
 export interface ScriptInstallInfo {
     port: number,
@@ -37,16 +38,27 @@ export function updateScript(script: string, info: ScriptInstallInfo, debug: boo
 
     const hexConfig = Buffer.from(JSON.stringify(config), "utf-8").toString("hex");
 
+    /**
+     * Shell-escape here, before generating `installScript.sh`. So the shell script
+     * does not need to use `'VAR'` (just `VAR`)
+     *
+     * also, fun js footgun! check changes in commit `1ba17ed` and `utils.test.ts` for info
+     */
+    const literal = (value: string) => () => shellEscape(value);
+
+    // CODIUM_INJECT_DOWNLOAD_URL is not escaped as it has templates for `${CODIUM_OS_PLATFORM}`
+    // and `${CODIUM_ARCH}` in it (comes from `product.json`, not the user ... for now)
     scriptCopy = scriptCopy
-        .replaceAll("CODIUM_INJECT_DOWNLOAD_URL", info.downloadTemplateUrl)
-        .replaceAll("CODIUM_INJECT_SERVER_COMMIT", info.serverCommit)
-        .replaceAll("CODIUM_INJECT_SERVER_VERSION", info.serverVersion)
-        .replaceAll("CODIUM_INJECT_SERVER_ROOT_DIR", info.serverDir)
-        .replaceAll("CODIUM_INJECT_SERVER_LAUNCH_CONFIG", hexConfig)
-        .replaceAll("CODIUM_INJECT_SERVER_LISTEN_PORT", info.port.toString())
-        .replaceAll("CODIUM_INJECT_FORCE_REINSTALL_SERVER", info.forceReinstall ? "true" : "false")
-        .replaceAll("CODIUM_INJECT_SHUTDOWN_ACTION", info.shutdownAction)
-        .replaceAll("CODIUM_INJECT_SERVER_RUNTIME_DIR", info.runtimeDir);
+        // not escaped: the template keeps this one in "..." so the shell expands
+        .replaceAll("CODIUM_INJECT_DOWNLOAD_URL", () => info.downloadTemplateUrl)
+        .replaceAll("CODIUM_INJECT_SERVER_COMMIT", literal(info.serverCommit))
+        .replaceAll("CODIUM_INJECT_SERVER_VERSION", literal(info.serverVersion))
+        .replaceAll("CODIUM_INJECT_SERVER_ROOT_DIR", literal(info.serverDir))
+        .replaceAll("CODIUM_INJECT_SERVER_LAUNCH_CONFIG", literal(hexConfig))
+        .replaceAll("CODIUM_INJECT_SERVER_LISTEN_PORT", literal(info.port.toString()))
+        .replaceAll("CODIUM_INJECT_FORCE_REINSTALL_SERVER", literal(info.forceReinstall ? "true" : "false"))
+        .replaceAll("CODIUM_INJECT_SHUTDOWN_ACTION", literal(info.shutdownAction))
+        .replaceAll("CODIUM_INJECT_SERVER_RUNTIME_DIR", literal(info.runtimeDir));
 
     return scriptCopy;
 }
