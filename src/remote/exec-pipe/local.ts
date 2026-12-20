@@ -3,7 +3,7 @@ import path from "node:path";
 
 import { randomUUID } from "node:crypto";
 import { getLogSink } from "../../extension/log";
-import { EXTENSION_ID } from "../../common/constants";
+import { LINUX_CONTAINER_RUNTIME_DIR } from "../runtime";
 import type { SpawnedProcess } from "../../common/ctx/execCtx";
 
 import {
@@ -15,7 +15,7 @@ import {
 } from "./remote";
 
 // Location of socket in container.
-export const SSH_AGENT_SOCK_DIR = `/tmp/${EXTENSION_ID}-ipc`;
+export const SSH_AGENT_SOCK_DIR = LINUX_CONTAINER_RUNTIME_DIR;
 
 export function sshAgentSockPath(): string {
     return path.posix.join(SSH_AGENT_SOCK_DIR, `ssh-agent-fwd-${randomUUID()}.sock`);

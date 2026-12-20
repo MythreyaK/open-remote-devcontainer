@@ -118,3 +118,46 @@ describe("parseEnv", () => {
         expect(result._).eq("last_cmd");
     });
 });
+
+describe("`replaceAll` sanity: `string` vs `function` replacement", () => {
+    /**
+     * With a `string` replacement, `String.replace` and `replaceAll` treat these in the
+     * value as codes, not text:                                        \
+     *   `$$`     : a single $                                          \
+     *   `$&`     : the matched text                                    \
+     *   `` $` `` : everything before the match (dollar + backtick)     \
+     *   `$'`     : everything after the match
+     *
+     * So a path or env value containing them gets mangled. A `function` replacement is taken as-is.
+     * The fix apparently is to use `() => value`
+     *
+     * See commit `1ba17ed` for the related code changes
+     */
+    const _placeholder = undefined;
+
+    // the $ codes: the plain string version mangles every one of these
+    const brokenCases = ["/home/pay$$day", "/home/a$&b", "/home/x$`y", "/home/x$'y"];
+    // nothing special to replaceAll (they matter for the shell): unchanged even with a plain string
+    const harmlessCases = [
+        "/home/plain$dollar", "/home/o'brien", "/home/a\"b", "/home/a\\b", "/home/a\nb",
+        "/home/with space", "/home/$(id)", "/home/`id`",
+    ];
+    // same list as the interpolation and install script tests
+    const allCases = [...brokenCases, ...harmlessCases];
+
+    // test.fails: green because the plain string version mangles every case (e.g. "/home/pay$$day"
+    // gives "ROOT=/home/pay$day"). If any passes, JS changed.
+    // test.fails passes on *any* error, so lets keep this to the one assertion that's meant to fail
+    test.fails.each(brokenCases)("string replacement mangles '%s'", (value) => {
+        expect("ROOT=X".replaceAll("X", value)).eq(`ROOT=${value}`);
+    });
+
+    test.each(harmlessCases)("string replacement keeps '%s' as-is (no $ code in it)", (value) => {
+        expect("ROOT=X".replaceAll("X", value)).eq(`ROOT=${value}`);
+    });
+
+    test.each(allCases)("function replacement keeps '%s' as-is", (value) => {
+        expect("ROOT=X".replaceAll("X", () => value)).eq(`ROOT=${value}`);
+        expect(_placeholder).toBe(undefined);
+    });
+});

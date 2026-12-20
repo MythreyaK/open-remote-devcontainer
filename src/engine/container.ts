@@ -4,8 +4,9 @@ import * as crypto from "node:crypto";
 import * as schema from "../parser/schema";
 import { ConfigError, InternalError } from "../extension/error";
 import { HostUserInfo } from "../common/utils";
-import { getExtensionId, CONTAINER_CONFIG_VERSION, CONTAINER_NAME_PREFIX, EXTENSION_ID, SERVER_DIR } from "../common/constants";
+import { getExtensionId, CONTAINER_CONFIG_VERSION, CONTAINER_NAME_PREFIX, EXTENSION_ID } from "../common/constants";
 import { getWorkspaceId } from "../extension/workspace";
+import { getEnvFilePath } from "../remote/runtime";
 
 const USERNS_CONFLICT_FLAGS = ["--userns", "--uidmap", "--gidmap"];
 
@@ -134,6 +135,7 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
     private readonly cfgPath: string;
     private readonly localEnv: NodeJS.ProcessEnv;
     private readonly resolvedWorkspace: ResolvedWorkspace;
+    private readonly customHOMEEnv: string | undefined;
 
     private constructor(workspaceFolder: string, cfgPath: string, cfg: T, localEnv: NodeJS.ProcessEnv, engine: ContainerEngine) {
         this.cfg = cfg;
@@ -145,6 +147,44 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
         // TODO: normalize mount
 
         this.resolvedWorkspace = ContainerConfig.resolveWorkspace(this.cfg, this.workspaceFolder, this.localEnv);
+
+        // after resolvedWorkspace, custom `HOME` may use `${containerWorkspaceFolder}`
+        this.customHOMEEnv = this.resolveHOMEEnv();
+    }
+
+    /**
+     * Check for valid custom `HOME` env before exec, so we can show a nice error message before the first
+     * engin exec. The parser checks for `${containerEnv:..}` and rejects them. If a custom `HOME` is set
+     * in `remoteEnv`, it is passed to all exec as `--env HOME=...` (including the initial env probe) to the
+     * engine instead of through the `.env.sh` file, as creating _that_ needs an exec. Using `--env HOME`
+     * prevents this bootstrap problem. Also makes deriving other env much easier and simpler
+     *
+     * `remoteEnv.HOME` not set: no override, so `--env HOME=...` is not passed to the engine. `null` to
+     * the env file would unset `HOME` for every wrapped exec, but the daemon and server need a `HOME`.
+     * So `null` is rejected by the parser, and here too, just in case
+     *
+     * Obviously, we don't (and can't) control user doing their own exec
+     *
+     * TODO: a custom server install dir so the server isn't homeless when HOME is set to null
+     * but that would break more things perhaps
+     */
+    private resolveHOMEEnv(): string | undefined {
+        const HOMEEnv = this.cfg.remoteEnv?.HOME;
+        if (HOMEEnv === undefined) { return undefined; }
+        if (HOMEEnv === null) {
+            throw new ConfigError("`remoteEnv.HOME` cannot be null; the server would be `HOME`less");
+        }
+
+        const resolved = interpolateLocal(HOMEEnv, this.workspaceFolder, this.getContainerWorkspaceFolder(), this.localEnv);
+        // yell at any leftover `${` ... bad substitution
+        if (resolved.includes("${") || !path.posix.isAbsolute(resolved)) {
+            throw new ConfigError("`remoteEnv.HOME` must resolve to an absolute path: " + `'${HOMEEnv}' -> '${resolved}'`);
+        }
+        // final sanity check, after resolving all substitutions
+        if (/['\n\r]/.test(resolved)) {
+            throw new ConfigError("`remoteEnv.HOME` can't contain a single quote or a newline: " + `'${HOMEEnv}' -> ${JSON.stringify(resolved)}`);
+        }
+        return resolved;
     }
 
     public static resolveWorkspace(cfg: schema.Config, localWsf: string, localEnv: NodeJS.ProcessEnv = {}): ResolvedWorkspace {
@@ -167,8 +207,7 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
         // /workspaces/${localWorkspaceFolderBasename}. ${containerWorkspaceFolder} is defined
         // by these, so it can't be used in them
         if ((cfg.workspaceMount && cfg.workspaceMount.includes("${containerWorkspaceFolder"))
-          || (cfg.workspaceFolder && cfg.workspaceFolder.includes("${containerWorkspaceFolder"))
-        ) {
+          || (cfg.workspaceFolder && cfg.workspaceFolder.includes("${containerWorkspaceFolder"))) {
             // This precondition should've been checked in schema parsing
             throw new InternalError("Circular reference: workspaceFolder and workspaceMount cannot use '${containerWorkspaceFolder[Basename]}'");
         }
@@ -345,13 +384,15 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
             "exec",
             ...(workdir ? ["--workdir", workdir] : []),
             ...this.addRemoteUser(),
+            // remoteEnv.HOME on every exec, also without remoteEnv (env probe, env file write):
+            // one HOME for the probe, the server dir and the user's processes
+            ...(this.customHOMEEnv !== undefined ? ["--env", `HOME=${this.customHOMEEnv}`] : []),
             // ...(withRemoteEnv ? this.addRemoteEnv(remoteEnvProbe) : []),
             (tty ? "-t" : ""),
             (interactive ? "-i" : ""),
             containerId,
-            // ${HOME} is expanded in the container for the -u user, same as in writeEnvfile, so this
-            // works before the env probe. "sh" fills $0, the command after it lands in "$@"
-            ...(withRemoteEnv ? ["sh", "-c", `exec sh "\${HOME}/${SERVER_DIR}/.env.sh" "$@"`, "sh"] : []),
+            // "sh" fills $0, the command after it lands in "$@"
+            ...(withRemoteEnv ? ["sh", "-c", `exec sh "${getEnvFilePath()}" "$@"`, "sh"] : []),
             // ...(withRemoteEnv ? this.getUnsetRemoteEnvArgs() : []),
         ].filter(Boolean);
     }
@@ -806,14 +847,15 @@ export function interpolateVars(val: string, localWorkspace: string, remoteWorks
     const localWorkspaceBasename = path.parse(localWorkspace).base;
     const remoteWorkspaceBasename = path.parse(remoteWorkspace).base;
 
+    // fun js footgun! check changes in commit `1ba17ed` and `utils.test.ts` for info
     return val
-        .replaceAll("${localWorkspaceFolder}", localWorkspace)
-        .replaceAll("${containerWorkspaceFolder}", remoteWorkspace)
-        .replaceAll("${localWorkspaceFolderBasename}", localWorkspaceBasename)
-        .replaceAll("${containerWorkspaceFolderBasename}", remoteWorkspaceBasename);
+        .replaceAll("${localWorkspaceFolder}", () => localWorkspace)
+        .replaceAll("${containerWorkspaceFolder}", () => remoteWorkspace)
+        .replaceAll("${localWorkspaceFolderBasename}", () => localWorkspaceBasename)
+        .replaceAll("${containerWorkspaceFolderBasename}", () => remoteWorkspaceBasename);
 }
 
-export function interpolateEnv(envStr: string, procEnv: NodeJS.ProcessEnv, envHook: string) {
+export function interpolateEnv(envStr: string, procEnv: NodeJS.ProcessEnv, envHook: "localEnv" | "containerEnv") {
     const regExp = new RegExp(`\\$\{${envHook}:([^}]+)}`, "g");
     const matches = Array.from(envStr.matchAll(regExp));
 
@@ -822,11 +864,12 @@ export function interpolateEnv(envStr: string, procEnv: NodeJS.ProcessEnv, envHo
         const [varName, defaultValue, ...rest] = match[1].split(":");
 
         if (varName in procEnv) {
-            ret = ret.replaceAll(match[0], procEnv[varName] ?? "");
+            const envValue = procEnv[varName] ?? "";
+            ret = ret.replaceAll(match[0], () => envValue);
         }
         else {
             const varValue = [defaultValue, ...rest].join(":");
-            ret = ret.replaceAll(match[0], varValue);
+            ret = ret.replaceAll(match[0], () => varValue);
         }
     }
     return ret;
@@ -844,15 +887,15 @@ export function interpolateEnv(envStr: string, procEnv: NodeJS.ProcessEnv, envHo
  *
  * TODO: but would be nice to support most common ones
  */
-type MountOpt
-    = | { kind: MountOptKind.NoCopy }
-      | { kind: MountOptKind.Readonly }
-      | { kind: MountOptKind.ReadWrite }
-      | { kind: MountOptKind.Overlay }
-      | { kind: MountOptKind.Relabel, value: "z" | "Z" }
-      | { kind: MountOptKind.Consistency, value: string }
-      | { kind: MountOptKind.BindPropagation, value: string }
-      | { kind: MountOptKind.Other, value: string };
+type MountOpt =
+  | { kind: MountOptKind.NoCopy }
+  | { kind: MountOptKind.Readonly }
+  | { kind: MountOptKind.ReadWrite }
+  | { kind: MountOptKind.Overlay }
+  | { kind: MountOptKind.Relabel, value: "z" | "Z" }
+  | { kind: MountOptKind.Consistency, value: string }
+  | { kind: MountOptKind.BindPropagation, value: string }
+  | { kind: MountOptKind.Other, value: string };
 
 const PROPAGATION = ["shared", "rshared", "slave", "rslave", "private", "rprivate"];
 const CONSISTENCY = ["consistent", "cached", "delegated"];

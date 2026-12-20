@@ -7,6 +7,10 @@
  *
  * For this to work, both this script and PID 1 must be
  * started as the same user (usually `remoteUser`)
+ *
+ * This script can export (say for tests) but can't import
+ * (except node stdlib), as it's meant to run standalone in
+ * the container
  */
 
 import { exit, kill } from "node:process";
@@ -27,6 +31,7 @@ export interface ServerLaunchConfig {
     extensions: string[],
     connectionToken: string,
     shutdownAction: "none" | "stopContainer",
+    runtimeDir: string,
 };
 
 export const MAX_RETRY = 3;
@@ -162,7 +167,7 @@ async function spawnServerDaemon(config: ServerLaunchConfig): Promise<number> {
 
     // lock the daemon ... lockfile, as long as we're alive
     // when this daemon dies, hodlLock dies and releases the daemon lockfile
-    const lockFile = `${config.serverDir}/daemon.lock`;
+    const lockFile = paths.daemonLock;
     const hodlLock = spawn("flock", ["-n", lockFile, "-c", "echo 'OK'; exec cat"], {
         stdio: ["pipe", "pipe", "ignore"],
         detached: true,
@@ -480,7 +485,9 @@ async function checkServerRunning(config: ServerLaunchConfig): Promise<boolean |
 }
 
 async function killStaleProcs(config: ServerLaunchConfig): Promise<boolean> {
-    const lockFile = `${config.serverDir}/daemon.lock`;
+    const paths = getPaths(config);
+    const lockFile = paths.daemonLock;
+
     const serverPattern = `--[h]ost ${config.host} --port ${config.port}`;
 
     const sigAndWait = (signal: NodeJS.Signals | number) => {
@@ -531,8 +538,9 @@ async function killStaleProcs(config: ServerLaunchConfig): Promise<boolean> {
 // daemon.lock is held by the daemon's hodlLock for its entire lifetime
 // we get daemon lock = other daemons be dead
 function daemonAlive(config: ServerLaunchConfig): boolean {
+    const lockFile = getPaths(config).daemonLock;
     try {
-        execSync(`flock -n "${config.serverDir}/daemon.lock" -c true`);
+        execSync(`flock -n "${lockFile}" -c true`);
         return false;
     }
     catch {
@@ -540,10 +548,12 @@ function daemonAlive(config: ServerLaunchConfig): boolean {
     }
 }
 
-function getPaths(config: ServerLaunchConfig) {
+// the file names must match what runtime.ts and installServer.sh use
+export function getPaths(config: ServerLaunchConfig) {
     return {
-        logFile: `${config.serverDir}/${config.serverCommit}.log`,
-        tokenFile: `${config.serverDir}/${config.serverCommit}.token`,
+        logFile: `${config.runtimeDir}/${config.serverCommit}.log`,
+        tokenFile: `${config.runtimeDir}/${config.serverCommit}.token`,
+        daemonLock: `${config.runtimeDir}/daemon.lock`,
     };
 }
 

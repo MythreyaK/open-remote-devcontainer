@@ -12,7 +12,7 @@ import { isValidRemoteEnvName } from "../parser/parser";
 import { NotificationLevel, showNotification } from "../extension/workspace";
 import { EngineError, InstallError, InternalError } from "../extension/error";
 import { parseEnv, getHostUserInfo, getProductJson, getEngineCmd, fmtErr } from "../common/utils";
-import { DEVCONTAINER_SERVER_LISTEN_PORT, CAT_PIPE_STDIN_WORKAROUND, SERVER_DIR } from "../common/constants";
+import { LINUX_CONTAINER_RUNTIME_DIR, getConnectionTokenPath, getEnvFilePath } from "../remote/runtime";
 import { ContainerConfig, ContainerLabelNames, ContainerLabels, LifecycleCmd } from "./container";
 import { mergePaths } from "./mergePaths";
 
@@ -20,6 +20,7 @@ import * as utils from "../common/utils";
 import * as settings from "../common/settings";
 import * as server from "../remote/installServer";
 import * as sshAgent from "../remote/exec-pipe/local";
+import * as consts from "../common/constants";
 
 export const STAGE2_DOCKERFILE_LOCATION: string = path.join(__dirname, "Dockerfile");
 export const SSH_RELAY_SCRIPT_LOCATION: string = path.join(__dirname, "remote.ts");
@@ -224,7 +225,7 @@ export class ContainerState {
     }
 
     private async writeEnvfile(envWrapperScript: string) {
-        const envFile = `\${HOME}/${SERVER_DIR}/.env.sh`;
+        const envFile = getEnvFilePath();
         const ret = await run([
             ...this.cmd,
             ...this.cc.getExecArgs(this.getContainerName(), this.remoteEnvProbe, {
@@ -234,11 +235,13 @@ export class ContainerState {
             }),
             "sh",
             "-c",
-            // umask first: new dir and file are private from the start.
+            // umask first: new dir and file are private from the start
             // tmp + mv: concurrent execs never source a partial file
-            `umask 077                          \
-            && mkdir -p \${HOME}/${SERVER_DIR}  \
-            && cat > ${envFile}-$$              \
+            // first writer on a fresh container (before the install script),
+            // so create the dir here
+            `umask 077                                      \
+            && mkdir -p "${LINUX_CONTAINER_RUNTIME_DIR}"    \
+            && cat > ${envFile}-$$                          \
             && mv ${envFile}-$$ ${envFile}`,
         ], {
             cwd: this.workspaceFolder,
@@ -404,7 +407,7 @@ export class ContainerState {
         const hostUserInfo = await getHostUserInfo();
 
         const catWorkaround = [
-            ...CAT_PIPE_STDIN_WORKAROUND,
+            ...consts.CAT_PIPE_STDIN_WORKAROUND,
             ...this.cmd,
             ...this.cc.getStage2BuildCmd(hostUserInfo, imageUser, { noCache: this.buildOpts === BuildOpts.RebuildNoCache }),
         ];
@@ -540,7 +543,8 @@ export class ContainerState {
                 "inspect",
                 identifier,
                 ...jsonFormat,
-            ], { cwd: this.workspaceFolder },
+            ],
+            { cwd: this.workspaceFolder },
         );
 
         if (res.exit !== 0) {
@@ -559,7 +563,8 @@ export class ContainerState {
                 "inspect",
                 identifier,
                 ...jsonFormat,
-            ], { cwd: this.workspaceFolder },
+            ],
+            { cwd: this.workspaceFolder },
         );
 
         if (res.exit !== 0) {
@@ -578,7 +583,8 @@ export class ContainerState {
                 "inspect",
                 identifier,
                 ...jsonFormat,
-            ], { cwd: this.workspaceFolder },
+            ],
+            { cwd: this.workspaceFolder },
         );
 
         if (res.exit !== 0) {
@@ -597,12 +603,20 @@ export class ContainerState {
     public async getConnectionToken(): Promise<string> {
         const checkExists = await this.tryContainerInspect(this.getContainerName());
         if (checkExists !== undefined && checkExists.State.Running) {
-            // TODO: token in tempdir?
-            // TODO: honor remoteEnv.HOME everywhere
-            // using $HOME here is problematic right now because it can get overridden in
-            // getExecArgs, which sources from the envfile. this HOME here is the OG home,
-            // not the updated one from the envfile (which has what user set in `remoteEnv`)
-            const tokenPath = path.posix.join(this.getRemoteHomeDir(), SERVER_DIR, `${this.productJson.commit}.token`);
+            /**
+             * prev comment for context:
+             *
+             *   > TODO: honor remoteEnv.HOME everywhere \
+             *   > using $HOME here is problematic right now because it can get overridden in
+             *   > getExecArgs, which sources from the envfile. this HOME here is the OG home,
+             *   > not the updated one from the envfile (which has what user set in `remoteEnv`)
+             *
+             * token is now in the per-container runtime dir (see `runtime.ts`), independent of `HOME`. A
+             * `remoteEnv.HOME` goes to _every_ exec as `--env HOME` via {@link ContainerConfig.getExecArgs}, so the
+             * probed HOME, the server dir, and `$HOME` in execs all agree. Also see {@link ContainerConfig.resolveHOMEEnv}
+             * custom `HOME` from `remoteEnv.HOME` should work consistently everywhere now!
+             */
+            const tokenPath = getConnectionTokenPath(this.productJson.commit);
             const token = await run([
                 ...this.cmd,
                 ...this.cc.getExecArgs(this.getContainerName(), this.remoteEnvProbe),
@@ -628,11 +642,12 @@ export class ContainerState {
                 ...this.cmd,
                 ...this.cc.getRunCreateCmd(imageName, this.getContainerName(), {
                     extraArgs: [
-                        "-p", `127.0.0.1::${DEVCONTAINER_SERVER_LISTEN_PORT}`,
+                        "-p", `127.0.0.1::${consts.DEVCONTAINER_SERVER_LISTEN_PORT}`,
                     ],
                     remoteUser: remoteUser,
                 }),
-            ], { cwd: this.workspaceFolder },
+            ],
+            { cwd: this.workspaceFolder },
         );
 
         if (createRes.exit !== 0) {
@@ -657,7 +672,9 @@ export class ContainerState {
                 ...this.cc.getUserEnvProbeArgs(),
                 "-c",
                 "env -0",
-            ], { cwd: this.workspaceFolder });
+            ],
+            { cwd: this.workspaceFolder },
+        );
 
         if (out.exit === 0) {
             const containerEnvs: Record<string, string> = parseEnv(out.stdout);
@@ -674,7 +691,8 @@ export class ContainerState {
                 "inspect",
                 name,
                 ...jsonFormat,
-            ], { cwd: this.workspaceFolder },
+            ],
+            { cwd: this.workspaceFolder },
         );
     }
 
@@ -707,7 +725,8 @@ export class ContainerState {
                 ...this.cmd,
                 ...this.cc.getExecArgs(this.getContainerName(), this.remoteEnvProbe),
                 ...cmdArgs,
-            ], { cwd: this.workspaceFolder },
+            ],
+            { cwd: this.workspaceFolder },
         );
     }
 
@@ -734,17 +753,18 @@ export class ContainerState {
         }
 
         const remoteHomeDir = this.getRemoteHomeDir();
-        const serverDir = utils.shellEscape(path.posix.join(remoteHomeDir, SERVER_DIR));
+        const serverDir = utils.shellEscape(path.posix.join(remoteHomeDir, consts.SERVER_DIR));
         const info: server.ScriptInstallInfo = {
-            port: DEVCONTAINER_SERVER_LISTEN_PORT,
+            port: consts.DEVCONTAINER_SERVER_LISTEN_PORT,
             extensions: extensionList,
             downloadTemplateUrl: this.productJson.serverDownloadUrlTemplate,
             serverVersion: this.productJson.version,
             serverCommit: this.productJson.commit,
-            serverDir: path.posix.join(remoteHomeDir, SERVER_DIR),
+            serverDir: path.posix.join(remoteHomeDir, consts.SERVER_DIR),
             connectionToken: token,
             forceReinstall: forceReinstall,
             shutdownAction: this.cc.cfg.shutdownAction,
+            runtimeDir: LINUX_CONTAINER_RUNTIME_DIR,
         };
 
         const scriptData = await server.generateInstallScript(info, true);
@@ -772,7 +792,7 @@ export class ContainerState {
             [
                 ...this.cmd,
                 ...this.cc.getExecArgs(this.getContainerName(), this.remoteEnvProbe, {
-                    workdir: `${remoteHomeDir}/${SERVER_DIR}`,
+                    workdir: `${remoteHomeDir}/${consts.SERVER_DIR}`,
                     interactive: true,
                 }),
                 "bash",
@@ -802,7 +822,7 @@ export class ContainerState {
             ...this.cmd,
             "port",
             this.getContainerName(),
-            `${DEVCONTAINER_SERVER_LISTEN_PORT}`,
+            `${consts.DEVCONTAINER_SERVER_LISTEN_PORT}`,
         ], { cwd: this.workspaceFolder });
 
         if (portCmdRes.exit !== 0) {
@@ -937,7 +957,7 @@ export class ContainerState {
         }
         // dobby is a free elf!
 
-        const nodeBin = path.posix.join(this.getRemoteHomeDir(), SERVER_DIR, "bin", this.productJson.commit, "node");
+        const nodeBin = path.posix.join(this.getRemoteHomeDir(), consts.SERVER_DIR, "bin", this.productJson.commit, "node");
         const containerName = this.getContainerName();
 
         try {
