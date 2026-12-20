@@ -2,7 +2,11 @@ import { describe, expect, test } from "vitest";
 import * as assert from "assert";
 
 import * as parser from "../schema";
-import { filterRemoteEnv, isValidRemoteEnvName } from "../parser";
+import { checkRemoteEnvHome, filterRemoteEnv, isValidRemoteEnvName, parseDevcontainer } from "../parser";
+import { ParseError } from "../../extension/error";
+import { initMocks } from "../../tests/common";
+
+initMocks();
 
 describe("Parser tests", () => {
     test("Parse mounts", () => {
@@ -510,5 +514,31 @@ describe("remoteEnv filters invalid keys", () => {
     test("filterRemoteEnv: nothing filtered", () => {
         expect(filterRemoteEnv({ A: "1" })).toStrictEqual({ remoteEnv: { A: "1" }, filtered: [] });
         expect(filterRemoteEnv({})).toStrictEqual({ remoteEnv: {}, filtered: [] });
+    });
+});
+
+describe("remoteEnv.HOME", () => {
+    test("accepted: absolute, variables, not set", () => {
+        for (const home of ["/home/vscode", "${containerWorkspaceFolder}/.home", "${localEnv:HOME}/devhome"]) {
+            expect(() => { checkRemoteEnvHome({ HOME: home }); }, home).not.toThrow();
+        }
+        expect(() => { checkRemoteEnvHome({ OTHER: "x" }); }).not.toThrow();
+    });
+
+    test("rejected: empty, relative paths, ${containerEnv:...}, single-quotes, or newline", () => {
+        for (const home of ["", "  ", "relative/home", "~/home", "${containerEnv:HOME}/x", "/x/${containerEnv:USER}",
+            "/home/o'brien", "/home/a\nb", "/home/a\rb"]) {
+            expect(() => { checkRemoteEnvHome({ HOME: home }); }, home).toThrow(ParseError);
+        }
+    });
+
+    test("rejected: null, the `.env.sh` would unset HOME for the server install", () => {
+        expect(() => { checkRemoteEnvHome({ HOME: null }); }).toThrow(ParseError);
+    });
+
+    test("parseDevcontainer checks it", async () => {
+        const json = (home: string) => JSON.stringify({ image: "ubuntu", remoteEnv: { HOME: home } });
+        await expect(parseDevcontainer(json(""))).rejects.toThrow(ParseError);
+        await expect(parseDevcontainer(json("/home/dev"))).resolves.toBeDefined();
     });
 });

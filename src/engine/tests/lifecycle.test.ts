@@ -11,6 +11,7 @@ import { sanityCheck, withDefaults } from "./common";
 import { mergePaths } from "../mergePaths";
 import { CONTAINER_CONFIG_VERSION } from "../../common/constants";
 import { getEnvFilePath } from "../../remote/runtime";
+import { ConfigError } from "../../extension/error";
 
 import { initMocks } from "../../tests/common";
 
@@ -430,6 +431,81 @@ describe("exec args", () => {
         expect(args).not.includes("--env");
         expect(args).not.includes("env -u");
         expect(args).not.includes(".env.sh");
+    });
+
+    test("remoteEnv.HOME: --env HOME on every exec, also without remoteEnv (env probe)", () => {
+        const cfg = withDefaults({ image: "ubuntu", remoteEnv: { HOME: "/home/dev" }, remoteUser: "dev" });
+        const cc = ContainerConfig.create(localWsf, cfgPath, cfg, {});
+        for (const withRemoteEnv of [true, false]) {
+            const args = cc.getExecArgs("cid123", {}, { withRemoteEnv });
+            // an exec flag, so before the container id
+            const flags = args.slice(0, args.indexOf("cid123")).join(" ");
+            expect(flags, `withRemoteEnv=${withRemoteEnv}`).includes("--env HOME=/home/dev");
+        }
+    });
+
+    test("remoteEnv.HOME: variables resolved once", () => {
+        const cfg = withDefaults({ image: "ubuntu", remoteEnv: { HOME: "${containerWorkspaceFolder}/.home" } });
+        const cc = ContainerConfig.create(localWsf, cfgPath, cfg, {});
+        // note: I dunno which idiot thought it was a good idea to use `getContainerWorkspaceFolder()` here
+        // previously because that is a test that tests nothing lol ... well, of course I know him, he's me
+        expect(cc.getExecArgs("cid123", {})).contains("HOME=/workspaces/dir/.home");
+    });
+
+    test("remoteEnv.HOME: ${containerWorkspaceFolder} resolves through a workspaceFolder with variables", () => {
+        // `workspaceFolder` and `workspaceMount` may only use localEnv, so this resolves on the host
+        // before the first exec
+        const cfg = withDefaults({
+            image: "ubuntu",
+            workspaceMount: "source=${localWorkspaceFolder},target=/work/${localEnv:PROJ}/${localWorkspaceFolderBasename},type=bind",
+            workspaceFolder: "/work/${localEnv:PROJ}/${localWorkspaceFolderBasename}",
+            remoteEnv: { HOME: "${containerWorkspaceFolder}/.home" },
+        });
+        const cc = ContainerConfig.create(localWsf, cfgPath, cfg, { PROJ: "p1" });
+        expect(cc.getExecArgs("cid123", {})).contains("HOME=/work/p1/dir/.home");
+    });
+
+    test("remoteEnv.HOME: not set works (no override)", () => {
+        const cc = ContainerConfig.create(localWsf, cfgPath, withDefaults({ image: "ubuntu", remoteEnv: {} }), {});
+        expect(cc.getExecArgs("cid123", {}).join(" ")).not.includes("--env");
+    });
+
+    test("remoteEnv.HOME: null fails at create, without the parser check", () => {
+        const cfg = withDefaults({ image: "ubuntu", remoteEnv: { HOME: null } });
+        expect(() => ContainerConfig.create(localWsf, cfgPath, cfg, {})).toThrow(ConfigError);
+    });
+
+    test("remoteEnv.HOME: no single-quote or newline after interpolation", () => {
+        // the server dir under HOME lands in the install script inside '...'
+        for (const home of ["/home/o'brien", "/home/a\nb", "/home/a\rb"]) {
+            const cfg = withDefaults({ image: "ubuntu", remoteEnv: { HOME: home } });
+            expect(() => ContainerConfig.create(localWsf, cfgPath, cfg, {}), JSON.stringify(home)).toThrow(ConfigError);
+        }
+        const viaVar = withDefaults({ image: "ubuntu", remoteEnv: { HOME: "${localEnv:H}" } });
+        expect(() => ContainerConfig.create(localWsf, cfgPath, viaVar, { H: "/home/o'brien" })).toThrow(ConfigError);
+        // other unusual but harmless characters are fine
+        expect(() => ContainerConfig.create(localWsf, cfgPath, viaVar, { H: "/home/with space/and-dash" })).not.toThrow();
+    });
+
+    test("remoteEnv.HOME: must resolve to an absolute path, fails at create", () => {
+        const cfg = withDefaults({ image: "ubuntu", remoteEnv: { HOME: "${localEnv:MAHOME}" } });
+        expect(() => ContainerConfig.create(localWsf, cfgPath, cfg, { MAHOME: "relative/dir" })).toThrow(ConfigError);
+        expect(() => ContainerConfig.create(localWsf, cfgPath, cfg, { MAHOME: "/abs/dir" })).not.toThrow();
+    });
+
+    test("remoteEnv.HOME: unresolved variables fail at create (without the parser's check too)", () => {
+        // custom `HOME` can't use `containerEnv`, bcoz `HOME` must be resolved for the first exec
+        // call, which does the env probe
+        for (const home of [
+            "/foo/${containerEnv:USER}",
+            "${containerEnv:HOME:/fallback}",
+            "${containerWorkspaceFoldr}/.home", // note to self: intentional typo
+            // "${containerWorkspaceFolder}/.home", note to self: this works (as it should)
+            "${containerWorkspaceFolderBasename}/.home", // fails because not an absolute path
+        ]) {
+            const cfg = withDefaults({ image: "ubuntu", remoteEnv: { HOME: home } });
+            expect(() => ContainerConfig.create(localWsf, cfgPath, cfg, {}), home).toThrow(ConfigError);
+        }
     });
 
     test("unset null remoteEnv envs from devcontainer.json", () => {

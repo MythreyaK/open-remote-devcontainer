@@ -603,11 +603,19 @@ export class ContainerState {
     public async getConnectionToken(): Promise<string> {
         const checkExists = await this.tryContainerInspect(this.getContainerName());
         if (checkExists !== undefined && checkExists.State.Running) {
-            // TODO: token in tempdir?
-            // TODO: honor remoteEnv.HOME everywhere
-            // using $HOME here is problematic right now because it can get overridden in
-            // getExecArgs, which sources from the envfile. this HOME here is the OG home,
-            // not the updated one from the envfile (which has what user set in `remoteEnv`)
+            /**
+             * prev comment for context:
+             *
+             *   > TODO: honor remoteEnv.HOME everywhere \
+             *   > using $HOME here is problematic right now because it can get overridden in
+             *   > getExecArgs, which sources from the envfile. this HOME here is the OG home,
+             *   > not the updated one from the envfile (which has what user set in `remoteEnv`)
+             *
+             * token is now in the per-container runtime dir (see `runtime.ts`), independent of `HOME`. A
+             * `remoteEnv.HOME` goes to _every_ exec as `--env HOME` via {@link ContainerConfig.getExecArgs}, so the
+             * probed HOME, the server dir, and `$HOME` in execs all agree. Also see {@link ContainerConfig.resolveHOMEEnv}
+             * custom `HOME` from `remoteEnv.HOME` should work consistently everywhere now!
+             */
             const tokenPath = getConnectionTokenPath(this.productJson.commit);
             const token = await run([
                 ...this.cmd,
