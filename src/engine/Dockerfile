@@ -10,39 +10,18 @@ SHELL [ "/bin/sh", "-c" ]
 
 USER root
 
-# TODO: stage2 shouldn't need network ideally. is it user's responsibility to install these?
-# * debian/ubuntu: install only what's missing, images that have both shouldn't need network.
-# * fedora by ID only: rhel-likes have "fedora" in ID_LIKE and ship curl-minimal, which conflicts
-#   with `dnf install curl`. so nothing installed on rhel-likes, like 0.7.5, user's responsibility
-#   for now
+# TODO: just for alpine, add shadow since for my sanity of the subsquent user/group handling,
+# and server needs libstdc++ anyway. Small packages, but should improve user experience
 
 RUN set -e;                                                     \
 _M="{{DEVCONTAINER_STAGE2";                                     \
 NOUPD_MSG="UPDATE_REMOTE_UID was false";                        \
 OS_ID=$(. /etc/os-release && echo "$ID");                       \
 OS_LID=$(. /etc/os-release && echo "$ID_LIKE");                 \
-HAS_CURL=1; command -v curl >/dev/null 2>&1 || HAS_CURL=0;      \
-HAS_PGREP=1; command -v pgrep >/dev/null 2>&1 || HAS_PGREP=0;   \
 case " $OS_ID $OS_LID " in                                      \
     *" alpine "*)                                               \
-        apk add bash curl shadow libstdc++ procps ;;            \
-    *" debian "*|*" ubuntu "*)                                  \
-        if [ "$HAS_CURL$HAS_PGREP" != "11" ]; then              \
-            apt-get update && apt-get install -y curl procps;   \
-        fi ;;                                                   \
-    " fedora "*)                                                \
-        PKG_MGR="";                                             \
-        for m in dnf microdnf yum; do                           \
-            if command -v "$m" >/dev/null 2>&1; then            \
-                PKG_MGR="$m";                                   \
-                break;                                          \
-            fi;                                                 \
-        done;                                                   \
-        if [ -n "$PKG_MGR" ]; then                              \
-            "$PKG_MGR" install -y curl procps-ng;               \
-        else                                                    \
-            echo "${_M} WARNING: No dnf/microdnf/yum found, could not install curl procps-ng}}" 1>&2; \
-        fi ;;                                                   \
+        apk info -e bash shadow libstdc++ >/dev/null            \
+            || apk add bash shadow libstdc++ ;;                 \
 esac;                                                           \
 #                                               \
 if [ "$UPDATE_REMOTE_UID" = "false" ]; then     \
