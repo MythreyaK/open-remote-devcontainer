@@ -31,6 +31,17 @@ export enum UserNsOpt {
     nomap = "nomap",
 };
 
+enum MountOptKind {
+    NoCopy = "nocopy",
+    Readonly = "readonly",
+    ReadWrite = "readwrite",
+    Overlay = "overlay",
+    Relabel = "relabel",
+    Consistency = "consistency",
+    BindPropagation = "propagation",
+    Other = "other", // unknown
+}
+
 interface ResolvedWorkspace {
     /** container path to open and `cwd` for lifecycle commands, same as `${containerWorkspaceFolder}` */
     workspaceFolder: string,
@@ -473,28 +484,21 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
                     // need the real paths, so interpolate first
                     const mnt = this.interpolateMount(mount);
 
-                    if (this.engine === ContainerEngine.podman) {
-                        // podman ftw: --mount takes the -v short options too (ro, z, Z, propagation)
-                        ret.push("--mount", this.asMountOption(mnt));
-                    }
-                    else {
-                        // docker, or an engine we couldn't detect (e.g. docker.exe or helper scripts)
-                        // docker's rules also work on podman, W podman
-                        const args = this.dockerMountArgs(mnt);
-                        if (args === undefined) {
-                            const mntInfo = [
-                                mnt.source,
-                                mnt.target,
-                            ].filter(Boolean).join(" -> ");
+                    const args = mountArgs(mnt, this.engine);
+                    if (args === undefined) {
+                        const mntInfo = [
+                            mnt.source,
+                            mnt.target,
+                        ].filter(Boolean).join(" -> ");
 
-                            throw new ConfigError(
-                                `Cannot express ${mntInfo} with docker: \`--mount\` does not support '${mnt.options}', `
-                                + "and `-v` does not support ':' in paths. Remove the options or rename the path.",
-                            );
-                        }
-
-                        ret.push(...args);
+                        throw new ConfigError(
+                            `Cannot use ${mntInfo} with options '${mnt.options}' on ${this.engine}:`
+                            + " `--mount` does not support these options and fallback `-v` does not support"
+                            + " `:` in paths, or volumes without a source.",
+                        );
                     }
+
+                    ret.push(...args);
                 }
             }
         }
@@ -736,42 +740,6 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
             .join(",");
     }
 
-    /**
-     * Return a `--mount <opt>` from {@link schema.Mount}
-     * This does NOT do any validation (--mount docker supported flags checks),
-     */
-    private asMountOption(mount: schema.Mount) {
-        return [
-            `type=${mount.type}`,
-            mount.source ? schema.safeMount("source", mount.source) : undefined,
-            schema.safeMount("target", mount.target),
-            mount.options,
-        ].filter(Boolean).join(",");
-    }
-
-    /**
-     * Return a `-v <opt>` from {@link schema.Mount}: `[source:]target[:options]`.
-     * This does NOT run docker validation (-v has no escaping, so a ':' in a path breaks it),
-     * expects an interpolated mount ({@link interpolateMount})
-     */
-    private asVolumeOption(mount: schema.Mount) {
-        return [
-            mount.source,
-            mount.target,
-            mount.options,
-        ].filter(Boolean).join(":");
-    }
-
-    /**
-     * Docker args for a {@link schema.Mount}
-     *
-     * See {@link getDockerMountFlag} and {@link getDockerMountFlag}
-     *
-     * @returns
-     * * `[ --mount/-v from getDockerMountFlag, <interpolated --mount/-v opts> ]`
-     * * `undefined` if docker can't express the mount
-     *
-     */
     /** source and target with `${localWorkspaceFolder}` etc. interpolated, before checks and quoting */
     private interpolateMount(mount: schema.Mount): schema.Mount {
         return {
@@ -779,12 +747,6 @@ export class ContainerConfig<T extends schema.Config = schema.Config> {
             ...(mount.source !== undefined ? { source: this._interpol(mount.source) } : {}),
             target: this._interpol(mount.target),
         };
-    }
-
-    private dockerMountArgs(mount: schema.Mount): ["--mount" | "-v", string] | undefined {
-        const flag = getDockerMountFlag(mount);
-        if (flag === undefined) { return undefined; }
-        return [flag, flag === "--mount" ? this.asMountOption(mount) : this.asVolumeOption(mount)];
     }
 }
 
@@ -831,26 +793,121 @@ export function interpolateEnv(envStr: string, procEnv: NodeJS.ProcessEnv, envHo
 }
 
 /**
+ * A mount option by meaning, independent of the way it specified via `--mount` or `-v`
+ *
+ * The way they are specified changes b/w --mount and -v, but consistent across docker
+ * and podman. So the user can write either, and {@link mountArgs} specifies it based on
+ * the chosen flag.
+ *
+ * Obviously, this is best effort and not a list of all supported options. Any unknown option
+ * is passed through as-is and the engine reports what it doesn't know.
+ *
+ * TODO: but would be nice to support most common ones
+ */
+type MountOpt
+    = | { kind: MountOptKind.NoCopy }
+      | { kind: MountOptKind.Readonly }
+      | { kind: MountOptKind.ReadWrite }
+      | { kind: MountOptKind.Overlay }
+      | { kind: MountOptKind.Relabel, value: "z" | "Z" }
+      | { kind: MountOptKind.Consistency, value: string }
+      | { kind: MountOptKind.BindPropagation, value: string }
+      | { kind: MountOptKind.Other, value: string };
+
+const PROPAGATION = ["shared", "rshared", "slave", "rslave", "private", "rprivate"];
+const CONSISTENCY = ["consistent", "cached", "delegated"];
+
+/** Parse user's `mounts: [ {... option: "opts" } ]` into {@link MountOpt}
+ * @param schema.Mount.options
+ * @returns MountOpt
+ */
+function parseUserMountOpt(opt: string): MountOpt {
+    // TODO: handle other common opts
+
+    const eq = opt.indexOf("=");
+    const [key, value] = eq === -1 ? [opt, undefined] : [opt.slice(0, eq), opt.slice(eq + 1)];
+
+    if (opt === "O") { return { kind: MountOptKind.Overlay }; }
+    if (opt === "z" || opt === "relabel=shared") { return { kind: MountOptKind.Relabel, value: "z" }; }
+    if (opt === "rw" || opt === "readonly=false") { return { kind: MountOptKind.ReadWrite }; }
+    if (opt === "Z" || opt === "relabel=private") { return { kind: MountOptKind.Relabel, value: "Z" }; }
+    if (opt === "nocopy" || opt === "volume-nocopy") { return { kind: MountOptKind.NoCopy }; }
+    if (opt === "ro" || opt === "readonly" || opt === "readonly=true") { return { kind: MountOptKind.Readonly }; }
+
+    if (PROPAGATION.includes(opt)) { return { kind: MountOptKind.BindPropagation, value: opt }; }
+    if (key === "bind-propagation" && value !== undefined && PROPAGATION.includes(value)) {
+        return { kind: MountOptKind.BindPropagation, value };
+    }
+
+    if (CONSISTENCY.includes(opt)) { return { kind: MountOptKind.Consistency, value: opt }; }
+    if (key === "consistency" && value !== undefined && CONSISTENCY.includes(value)) {
+        return { kind: MountOptKind.Consistency, value };
+    }
+
+    return { kind: MountOptKind.Other, value: opt };
+}
+
+/** option specification for `-v`, the same for docker and podman */
+function asVolumeOpt(opt: MountOpt): string {
+    switch (opt.kind) {
+        case MountOptKind.NoCopy: return "nocopy";
+        case MountOptKind.Readonly: return "ro";
+        case MountOptKind.ReadWrite: return "rw";
+        case MountOptKind.Overlay: return "O";
+        case MountOptKind.Relabel: return opt.value;
+        case MountOptKind.Consistency: return opt.value;
+        case MountOptKind.BindPropagation: return opt.value;
+        case MountOptKind.Other: return opt.value;
+    }
+}
+
+/**
+ * option specification for `--mount`
+ *
+ * `undefined` if the engine's --mount can't express it. e.g., docker has no SELinux
+ * `relabel`; podman has no `nocopy`; neither have overlay `O`.
+ *
+ * Undetected engines (`none`) get docker's rules, the stricter ones
+ */
+function asMountOpt(opt: MountOpt, engine: ContainerEngine): string | undefined {
+    const podman = engine === ContainerEngine.podman;
+    switch (opt.kind) {
+        case MountOptKind.NoCopy: return podman ? undefined : "volume-nocopy";
+        case MountOptKind.Readonly: return "ro";
+        case MountOptKind.ReadWrite: return "readonly=false"; // docker's --mount has no "rw"
+        case MountOptKind.Overlay: return undefined;
+        case MountOptKind.Relabel: return podman ? opt.value : undefined;
+        case MountOptKind.Consistency: return `consistency=${opt.value}`;
+        case MountOptKind.BindPropagation: return `bind-propagation=${opt.value}`;
+        case MountOptKind.Other: return opt.value;
+    }
+}
+
+/**
  * Which flag to use with docker for a given {@link schema.Mount}
  *
  * docker `--mount` can't relabel SELinux (`z`/`Z`) and uses other names for `-v`'s short
  * options (`rslave`, `nocopy`, `cached`, ...). So returns
- * * `--mount`: no options, or only `ro` / `readonly`
+ * * `--mount`: no options, or only `ro` / `readonly`, paths interpolated and escaped
+ *   with {@link schema.safeMount}
  * * `-v`: any other option, if no path has a `:` (a leading Windows drive letter is fine)
- * * `undefined`: any other option AND a `:` in a path, so neither flag works
+ * * `undefined`: any other option AND a `:` in a path, so neither flag works, or volume has no souce
  */
-export function getDockerMountFlag(mnt: schema.Mount): "--mount" | "-v" | undefined {
-    const mountOk = mnt.options === undefined
-      || mnt.options.split(",").every(o => o === "ro" || o === "readonly");
+export function mountArgs(mnt: schema.Mount, engine: ContainerEngine): ["--mount" | "-v", string] | undefined {
+    const opts = mnt.options ? schema.splitMountOpts(mnt.options).map(parseUserMountOpt) : [];
+    const mountOpts = opts.map(o => asMountOpt(o, engine));
 
-    if (mountOk) { return "--mount"; }
+    if (mountOpts.every(o => o !== undefined)) {
+        return ["--mount", [
+            `type=${mnt.type}`,
+            mnt.source ? schema.safeMount("source", mnt.source) : undefined,
+            schema.safeMount("target", mnt.target),
+            ...mountOpts,
+        ].filter(Boolean).join(",")];
+    }
 
-    // can't use mount at this point, so see if the path has a ':'. If it does,
-    // can't mount
-    // else, can get away with -v
+    const hasColon = (mnt.source?.replace(/^[A-Za-z]:/, "").includes(":") ?? false) || mnt.target.includes(":");
+    if (hasColon || !mnt.source) { return undefined; }
 
-    const hasColon = (mnt.source?.replace(/^[A-Za-z]:/, "").includes(":") ?? false)
-      || mnt.target.includes(":");
-
-    return hasColon ? undefined : "-v";
+    return ["-v", [mnt.source, mnt.target, opts.map(asVolumeOpt).join(",")].join(":")];
 }
